@@ -56,6 +56,7 @@ export default function OpenGraphImage() {
 
           <div
             style={{
+              display: "flex",
               padding: "10px 22px",
               borderRadius: "999px",
               background: "#ecfdf5",
@@ -65,13 +66,15 @@ export default function OpenGraphImage() {
               fontWeight: 700,
             }}
           >
-            Students: ₹0 Full Access
+            Students: INR 0 Full Access
           </div>
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
           <div
             style={{
+              display: "flex",
+              flexWrap: "wrap",
               fontSize: "62px",
               fontWeight: 800,
               lineHeight: 1.06,
@@ -79,11 +82,13 @@ export default function OpenGraphImage() {
               color: "#1d1d1f",
             }}
           >
-            Auto Apply for Jobs Across{" "}
-            <span style={{ color: "#4338ca" }}>125+ Portals</span> with AI
+            <span>Auto Apply for Jobs Across&nbsp;</span>
+            <span style={{ color: "#4338ca" }}>125+ Portals</span>
+            <span>&nbsp;with AI</span>
           </div>
           <div
             style={{
+              display: "flex",
               fontSize: "26px",
               color: "#52525b",
               lineHeight: 1.35,
@@ -105,6 +110,7 @@ export default function OpenGraphImage() {
             <div
               key={pill}
               style={{
+                display: "flex",
                 padding: "12px 22px",
                 borderRadius: "999px",
                 background: "#ffffff",
