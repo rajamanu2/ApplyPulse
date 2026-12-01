@@ -1456,6 +1456,64 @@ export function getShortTechTag(canonical: string): string {
  * 2. LinkedIn work history (real companies, roles, durations, certifications, education, Trailhead/GitHub)
  * 3. Strict word-boundary JD-matched & domain-aligned technical stack
  */
+function extractJdFocusSummary(
+  jobDescription?: string,
+  roleTitle?: string,
+  jdMatchedTech: string[] = [],
+  jobTags: string[] = []
+): { hookClause: string; askPhrase: string } {
+  const cleanJd = (jobDescription || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // Look for a concrete requirement/responsibility sentence in the JD
+  if (cleanJd.length >= 30) {
+    const sentences = cleanJd
+      .split(/(?<=[.!?])\s+|\s*•\s*|\s*-\s+(?=[A-Z])/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 28 && s.length <= 180);
+
+    const actionSentence = sentences.find((s) =>
+      /\b(build|building|design|designing|develop|developing|scale|scaling|own|owning|lead|leading|architect|maintain|integrate|integrating|deliver|delivering|collaborate|ship|shipping|automate|automating|optimize|optimizing|manage|managing)\b/i.test(
+        s
+      ) && !/^(about us|who we are|equal opportunity|benefits|salary|location|apply now)/i.test(s)
+    );
+
+    if (actionSentence) {
+      const trimmedPhrase = actionSentence
+        .replace(/^(we are looking for (?:a|an) [^,]+ to |looking for someone to |you will |responsibilities include |the ideal candidate will )/i, "")
+        .replace(/[.!?]+$/, "")
+        .trim();
+      if (trimmedPhrase.length >= 20 && trimmedPhrase.length <= 140) {
+        const lowerFirst = trimmedPhrase.charAt(0).toLowerCase() + trimmedPhrase.slice(1);
+        return {
+          hookClause: `—especially the focus on ${lowerFirst}`,
+          askPhrase: lowerFirst,
+        };
+      }
+    }
+  }
+
+  const stack = (jdMatchedTech.length > 0 ? jdMatchedTech : jobTags).slice(0, 4);
+  if (stack.length > 0) {
+    return {
+      hookClause: `—especially around ${stack.join(", ")}`,
+      askPhrase: `work across ${stack.join(", ")} and ship reliable production features`,
+    };
+  }
+
+  return {
+    hookClause: roleTitle ? `—especially the ${roleTitle} work your team is focused on` : "",
+    askPhrase: `step in and contribute to your ${roleTitle || "engineering"} roadmap`,
+  };
+}
+
+function possessiveCompany(name: string): string {
+  const clean = (name || "your team").trim();
+  return /s$/i.test(clean) ? `${clean}'` : `${clean}'s`;
+}
+
 export function generateTailoredCoverLetter(
   profile: CoverLetterCandidateInput,
   target: CoverLetterTargetContext,
@@ -1720,97 +1778,108 @@ export function generateTailoredCoverLetter(
   if (contactParts.length > 0) signatureLinks.push(contactParts.join("  |  "));
 
   let body = "";
+  const jdFocus = extractJdFocusSummary(
+    target.jobDescription,
+    roleTitle,
+    jdMatchedTech,
+    target.jobTags || []
+  );
+  const companyPossessive = possessiveCompany(company);
+  const naturalRoleLine =
+    !isEntryLevel && latestRoleSummary
+      ? `Most recently as ${latestRoleSummary}`
+      : educationSummary
+        ? `Coming from a ${gradClassLabel} ${educationSummary}${cgpaText} background`
+        : `As a ${proseHeadline}`;
 
   if (validStyle === "concise") {
-    const pedigreePhrase =
-      !isEntryLevel && companyList
-        ? `including my tenure at ${companyList} (${latestRoleSummary})`
-        : educationSummary
-          ? `${gradClassLabel} graduate (${educationSummary}${cgpaText})`
-          : `${gradClassLabel} graduating candidate backed by hands-on capstone builds`;
     const conciseBullets = experienceHighlights
+      .filter((b) => !/\|/.test(b))
       .slice(0, 2)
       .map((b) => `• ${b}`)
       .join("\n");
     const certSnippet =
       certifications.length > 0
-        ? `\nCredentials: ${certifications.slice(0, 2).join(" · ")}`
+        ? ` I also hold ${certifications.slice(0, 2).join(" and ")}.`
         : "";
 
     body = [
-      `Dear Hiring Team at ${company},`,
-      `I am applying for the ${roleTitle} role at ${company}, bringing ${senioritySummary} as a ${proseHeadline} (${pedigreePhrase}) with hands-on expertise in ${relevantTech.slice(0, 6).join(", ")}.`,
+      `Hi ${company} Hiring Team,`,
+      `I came across your ${roleTitle} opening${jdFocus.hookClause}, and I'd love to be considered. ${naturalRoleLine} (${senioritySummary}), I've been working hands-on with ${relevantTech.slice(0, 5).join(", ")}—which maps directly to what your JD is asking for.`,
       conciseBullets,
-      `Relevant Stack: ${relevantTech.slice(0, 6).join(" · ")}${certSnippet}\n${availabilityLine}`,
-      `My updated resume is attached—I would welcome a brief technical conversation at your convenience.\n\nBest regards,\n${resolvedName}${
+      `I've attached my resume below.${certSnippet} ${availabilityLine}. Would you be open to a quick 15-minute chat this week to see if I'd be a good fit for ${company}?`,
+      `Thanks so much,\n${resolvedName}${
         signatureLinks.length > 0 ? `\n${signatureLinks.join("\n")}` : ""
       }`,
-    ].join("\n\n");
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   } else if (validStyle === "technical") {
     const careerContext =
-      !isEntryLevel && companyList
-        ? `Across production engineering roles at ${companyList} (most recently ${latestRoleSummary}), I have architected and delivered enterprise systems directly aligned with ${company}'s ${roleTitle} requirements:`
+      !isEntryLevel && latestRoleSummary
+        ? `${naturalRoleLine}, here's how my day-to-day work lines up with what you need for ${roleTitle}:`
         : `Grounded in ${
             educationSummary || "computer science & engineering"
-          }${cgpaText} (${gradClassLabel}) alongside internship and academic capstone builds, key architecture and engineering deliverables from my work include:`;
+          }${cgpaText} (${gradClassLabel}) and hands-on project builds, here's what I've shipped that aligns with your JD:`;
 
-    const techBullets = experienceHighlights.map((b) => `• ${b}`).join("\n");
-    const matrixLines: string[] = [
-      `• Target Role Alignment: ${(jdMatchedTech.length > 0
-        ? jdMatchedTech
-        : relevantTech.slice(0, 5)
-      ).join(" · ")}`,
-      `• Full Verified Stack: ${relevantTech.join(" · ")}`,
-    ];
-    if (certifications.length > 0) {
-      matrixLines.push(`• Verified Certifications: ${certifications.slice(0, 4).join(" · ")}`);
-    }
-    if (educationSummary) {
-      matrixLines.push(`• Education: ${educationSummary}${cgpaText}`);
-    }
-    matrixLines.push(`• ${availabilityLine}`);
+    const techBullets = experienceHighlights
+      .filter((b) => !/\|/.test(b))
+      .map((b) => `• ${b}`)
+      .join("\n");
+    const stackLine = `Core stack matching your JD: ${(jdMatchedTech.length > 0
+      ? jdMatchedTech
+      : relevantTech.slice(0, 5)
+    ).join(", ")}${relevantTech.length > jdMatchedTech.length ? ` (plus ${relevantTech.slice(0, 6).join(", ")})` : ""}.`;
+    const extraCreds = [
+      certifications.length > 0 ? `Certifications: ${certifications.slice(0, 4).join(", ")}` : "",
+      educationSummary ? `Education: ${educationSummary}${cgpaText}` : "",
+      availabilityLine,
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     body = [
-      `Dear Engineering & Hiring Team at ${company},`,
-      `I am submitting my application for the ${roleTitle} role at ${company}. As a ${proseHeadline} bringing ${senioritySummary}, I focus on building resilient, high-throughput solutions across ${relevantTech.slice(0, 6).join(", ")}.`,
-      `${careerContext}\n${techBullets}`,
-      `Technical & Credential Alignment:\n${matrixLines.join("\n")}`,
-      `I have attached my updated resume and would welcome a technical deep-dive with your engineering team regarding ${company}'s roadmap.\n\nBest regards,\n${resolvedName}\n${proseHeadline}${
+      `Hi ${company} Engineering & Hiring Team,`,
+      `Reading through your ${roleTitle} job description, it looks like you're looking for someone who can ${jdFocus.askPhrase}. With ${senioritySummary} as a ${proseHeadline}, that's exactly the kind of work I enjoy doing.`,
+      `${careerContext}${techBullets ? `\n${techBullets}` : ""}`,
+      `${stackLine}${extraCreds ? `\n${extraCreds}` : ""}`,
+      `My resume is attached—if my background looks relevant to ${companyPossessive} roadmap, I'd be glad to walk through my work on a quick call.\n\nBest,\n${resolvedName}\n${proseHeadline}${
         signatureLinks.length > 0 ? `\n${signatureLinks.join("\n")}` : ""
       }`,
     ].join("\n\n");
   } else {
-    // "executive" (default)
+    // "executive" (default — conversational, JD-first, humanized)
+    const cleanBullets = experienceHighlights.filter((b) => !/\|/.test(b));
     const careerParagraph =
-      !isEntryLevel && companyList
-        ? `Across my tenure at ${companyList} (${latestRoleSummary}), I have delivered measurable production impact relevant to the ${roleTitle} mandate:\n${experienceHighlights
-            .map((b) => `• ${b}`)
-            .join("\n")}`
-        : `Combining my ${gradClassLabel} academic foundation (${
-            educationSummary || "Engineering Graduate"
-          }${cgpaText}) with hands-on internship and capstone project execution, key deliverables from my work include:\n${experienceHighlights
-            .map((b) => `• ${b}`)
-            .join("\n")}`;
+      !isEntryLevel && latestRoleSummary
+        ? `${naturalRoleLine}, I've spent my time solving problems very similar to what's outlined in your ${roleTitle} JD:${
+            cleanBullets.length > 0 ? `\n${cleanBullets.map((b) => `• ${b}`).join("\n")}` : ""
+          }`
+        : `Through my ${gradClassLabel} studies (${
+            educationSummary || "Engineering"
+          }${cgpaText}) and hands-on builds, I've focused on the exact skills your ${roleTitle} JD highlights:${
+            cleanBullets.length > 0 ? `\n${cleanBullets.map((b) => `• ${b}`).join("\n")}` : ""
+          }`;
 
     const stackAndCredLines: string[] = [
-      `Relevant Technical Stack: ${relevantTech.join(" · ")}`,
+      `Skills matching this role: ${relevantTech.slice(0, 7).join(", ")}.`,
     ];
     if (certifications.length > 0) {
       stackAndCredLines.push(
-        `Verified Certifications: ${certifications.slice(0, 4).join(" · ")}`
+        `Certifications: ${certifications.slice(0, 4).join(", ")}.`
       );
     }
-    if (educationSummary) {
-      stackAndCredLines.push(`Academic Background: ${educationSummary}${cgpaText}`);
+    if (educationSummary && !isEntryLevel) {
+      stackAndCredLines.push(`Education: ${educationSummary}${cgpaText}.`);
     }
-    stackAndCredLines.push(availabilityLine);
+    stackAndCredLines.push(`${availabilityLine}.`);
 
     body = [
-      `Dear Hiring Team at ${company},`,
-      `I am writing to apply for the ${roleTitle} position at ${company}. Bringing ${senioritySummary} as a ${proseHeadline}, I offer hands-on proficiency across ${relevantTech.slice(0, 6).join(", ")} to contribute immediately to your team.`,
+      `Hi ${company} Hiring Team,`,
+      `I'm reaching out regarding the ${roleTitle} role at ${company}${jdFocus.hookClause}. With ${senioritySummary} as a ${proseHeadline} working across ${relevantTech.slice(0, 5).join(", ")}, I'd love to bring that hands-on experience to your team.`,
       careerParagraph,
       stackAndCredLines.join("\n"),
-      `I have attached my updated resume for your review and would welcome the opportunity to discuss how my background aligns with ${company}'s engineering priorities.\n\nWarm regards,\n${resolvedName}\n${proseHeadline}${
+      `I've attached my resume for a closer look. Would love to connect for a quick chat about how I can help ${companyPossessive} team hit the ground running.\n\nWarm regards,\n${resolvedName}\n${proseHeadline}${
         signatureLinks.length > 0 ? `\n${signatureLinks.join("\n")}` : ""
       }`,
     ].join("\n\n");
