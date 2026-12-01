@@ -11,6 +11,7 @@ import {
   generateTailoredCoverLetter,
 } from "@/lib/cover-letter-engine";
 import { inferJobCategory } from "@/lib/rn-centers";
+import { cleanupFalsePositiveGmailData } from "@/lib/imap-reply-sync";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 
 declare global {
@@ -25,6 +26,14 @@ export async function GET() {
   }
 
   const db = getDb();
+
+  if (user.role === "student") {
+    try {
+      cleanupFalsePositiveGmailData(user.id);
+    } catch {
+      // Non-fatal cleanup
+    }
+  }
 
   if (!globalThis.__apcCoverLettersUpgradedV7) {
     globalThis.__apcCoverLettersUpgradedV7 = true;
@@ -154,6 +163,14 @@ export async function POST(request: Request) {
     }
 
     const db = getDb();
+
+  if (user.role === "student") {
+    try {
+      cleanupFalsePositiveGmailData(user.id);
+    } catch {
+      // Non-fatal cleanup
+    }
+  }
     const jobRow = db.prepare("SELECT * FROM jobs WHERE id = ?").get(body.jobId);
     if (!jobRow) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
@@ -323,6 +340,14 @@ export async function PATCH(request: Request) {
     }
 
     const db = getDb();
+
+  if (user.role === "student") {
+    try {
+      cleanupFalsePositiveGmailData(user.id);
+    } catch {
+      // Non-fatal cleanup
+    }
+  }
     const existing =
       user.role === "admin"
         ? db.prepare("SELECT * FROM applications WHERE id = ?").get(body.id)

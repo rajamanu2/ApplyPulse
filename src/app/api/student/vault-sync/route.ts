@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser, setSessionCookie } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { isCorruptedFieldValue, isCorruptedResumeText } from "@/lib/resume-parser";
+import { classifyJobEmail } from "@/lib/imap-reply-sync";
 import {
   AUTH_SIGNING_SECRET,
   saveServerlessStateOverlay,
@@ -593,6 +594,20 @@ export async function POST(request: Request) {
         );
 
         for (const a of payload.recentApps) {
+          if (a.channel === "gmail_sync") {
+            const check = classifyJobEmail(
+              a.role_title || "",
+              a.reply_summary || "",
+              "",
+              a.company || ""
+            );
+            const isQueuedOrUnreplied =
+              a.status === "queued" ||
+              (!a.hr_replied && !["offer", "placed", "interview"].includes(a.status));
+            if (isQueuedOrUnreplied || check.excluded || !check.isJobRelated) {
+              continue;
+            }
+          }
           const existing =
             (a.job_id ? findByJob.get(user.id, a.job_id) : undefined) ||
             (a.hr_contact_id ? findByHr.get(user.id, a.hr_contact_id) : undefined) ||
@@ -652,6 +667,13 @@ export async function POST(request: Request) {
         );
         for (const m of payload.recentInbox) {
           if (!m.message_id) continue;
+          const check = classifyJobEmail(
+            m.subject || "",
+            m.snippet || "",
+            m.from_email || "",
+            m.from_name || ""
+          );
+          if (check.excluded || !check.isJobRelated) continue;
           const matchedApp = m.company
             ? (findCompanyApp.get(user.id, `%${m.company.toLowerCase().slice(0, 18)}%`) as
                 | { id: number }

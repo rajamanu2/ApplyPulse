@@ -14,6 +14,7 @@ import {
   generateTailoredCoverLetter,
 } from "@/lib/cover-letter-engine";
 import {
+  cleanupFalsePositiveGmailData,
   getStudentGmailSyncTelemetry,
   listStudentInboxMessages,
 } from "@/lib/imap-reply-sync";
@@ -97,6 +98,15 @@ export async function GET() {
   }
 
   const profile = user.role === "student" ? getStudentProfileById(user.id) : null;
+
+  // Purge any previously synced non-HR Gmail noise before loading Tracker & Inbox
+  if (user.role === "student") {
+    try {
+      cleanupFalsePositiveGmailData(user.id);
+    } catch {
+      // Non-fatal cleanup
+    }
+  }
 
   // 1. Applications + Applied Lookup Maps + Counts
   const appRows =

@@ -795,9 +795,13 @@ export interface EmailClassificationResult {
 const NON_HR_PAYMENT_BILLING_RE =
   /\b(payment\s+(successful|received|failed|confirmation|receipt|id|declined|pending|due|reminder|processed)|paid\s+successfully|transaction\s+(id|successful|alert|receipt|reference|declined)|tax\s+invoice|invoice\s*(#|no\.?|number|for|attached|ready|generated)|order\s+(confirmed|confirmation|delivered|shipped|cancelled|canceled|id|#\d+)|has\s+shipped|out\s+for\s+delivery|upi\s+(payment|transaction|autopay|mandate|id)|debited\s+from|credited\s+to|bank\s+statement|credit\s+card\s+(statement|bill|payment)|emi\s+(due|paid|reminder)|auto-?pay|subscription\s+(renewed|activated|cancelled|canceled|expired|receipt|billing)|renewal\s+(notice|receipt|successful)|billing\s+(statement|receipt|invoice|summary)|refund\s+(processed|initiated|successful)|amount\s+paid|total\s+paid|payment\s+id\s*[:#]?\s*[a-z0-9_]+|txn\s*id|utr\s*(no|number|:)|gstin|hostinger\s+(renewal|payment|invoice|order)|razorpay\s+software|payment\s+successful\s+for)\b|(?:₹|rs\.?|inr|usd|\$)\s*[\d,]+(?:\.\d{1,2})?\s*(?:paid|debited|credited|received|charged|successfully)\b/i;
 
-// 2. Security alerts, OTPs, 2FA, password resets, account verification
+// 2. Security alerts, OTPs, 2FA, password resets, account verification, trial activations
 const NON_HR_SECURITY_OTP_RE =
-  /\b(security\s+alert|2-step\s+verification|two-factor|app\s+password|sign-?in\s+(attempt|alert|from|detected)|new\s+sign-?in|password\s+reset|reset\s+your\s+password|verify\s+your\s+(email|account|identity)|one-?time\s+password|\botp\b|verification\s+code|login\s+code|suspicious\s+(activity|sign-?in)|device\s+login|recovery\s+email|account\s+recovery)\b/i;
+  /\b(security\s+alert|2-step\s+verification|two-factor|app\s+password|sign-?in\s+(attempt|alert|from|detected)|new\s+sign-?in|password\s+reset|reset\s+your\s+password|verify\s+your\s+(email|account|identity)|help\s+google\s+verify\s+your\s+account|please\s+verify\s+your\s+email|activate\s+your\s+(enterprise\s+)?trial|one-?time\s+password|\botp\b|verification\s+code|login\s+code|suspicious\s+(activity|sign-?in)|device\s+login|recovery\s+email|account\s+recovery|\[action\s+required\]|\[github\])\b/i;
+
+// 2b. Outbound application emails / self-sent echoes (not incoming HR replies)
+const NON_HR_OUTBOUND_ECHO_RE =
+  /^\s*(?:application\s+for\s+.+\s+at\s+.+|re:\s*application\s+for\s+.+\s+at\s+.+)\s*(?:—|-|\|)\s*/i;
 
 // 3. EdTech, bootcamps, courses, webinars, workshops, upskilling marketing
 const NON_HR_EDTECH_BOOTCAMP_RE =
@@ -822,7 +826,7 @@ const GENUINE_OFFER_RE =
   /\b(offer\s+letter|pleased\s+to\s+offer|delighted\s+to\s+offer|excited\s+to\s+offer|job\s+offer|offer\s+of\s+employment|letter\s+of\s+intent|\bloi\b|joining\s+letter|appointment\s+letter|selected\s+for\s+the\s+(role|position|internship)|congratulations.{0,40}(selected|offered|joining)|ctc\s*breakup|compensation\s+package|formal\s+offer)\b/i;
 
 const GENUINE_INTERVIEW_RE =
-  /\b(invitation\s+to\s+interview|interview\s+invitation|interview\s+invite|interview\s+scheduled|scheduled\s+(an?|your)\s+interview|schedule\s+(an?|your)\s+(technical|hr|hiring|panel|final|first|second|initial|video|phone)?\s*interview|scheduling\s+(an?|your)\s+interview|interview\s+confirmation|confirmed.{0,25}interview|interview\s+(slot|slots|details|schedule|link|round)|book\s+(a|your)\s+(interview|slot)|select\s+(a|your)\s+(interview\s+)?slot|shortlisted\s+for\s+(the\s+)?(next|technical|hr|managerial|final|first|second|l1|l2|interview)\s+round|technical\s+(interview|round)|hr\s+(interview|round)|hiring\s+manager\s+(interview|call|round)|managerial\s+round|final\s+round|panel\s+interview|phone\s+screen(ing)?|screening\s+call|introductory\s+call\s+with.{0,30}(hr|recruiter|hiring|team|manager)|video\s+interview|live\s+interview)\b/i;
+  /\b(invitation\s+to\s+interview|interview\s+invitation|interview\s+invite|interview\s+scheduled|scheduled\s+(an?|your)\s+interview|schedule\s+(an?|your)\s+(technical|hr|hiring|panel|final|first|second|initial|video|phone)?\s*interview|scheduling\s+(an?|your)\s+interview|interview\s+scheduling|interview\s+confirmation|confirmed.{0,25}interview|interview\s+(slot|slots|details|schedule|link|round)|book\s+(a|your)\s+(interview|slot)|select\s+(a|your)\s+(interview\s+)?slot|shortlisted\s+for\s+(the\s+)?(next|technical|hr|managerial|final|first|second|l1|l2|interview)\s+round|technical\s+(interview|round)|hr\s+(interview|round)|hiring\s+manager\s+(interview|call|round)|managerial\s+round|final\s+round|panel\s+interview|phone\s+screen(ing)?|screening\s+call|introductory\s+call\s+with.{0,30}(hr|recruiter|hiring|team|manager)|video\s+interview|live\s+interview)\b/i;
 
 const VIDEO_OR_SCHEDULING_LINK_RE =
   /https?:\/\/(?:meet\.google\.com\/[a-z0-9-]+|[a-z0-9.-]*zoom\.us\/[jw]\/|teams\.(?:microsoft|live)\.com\/|calendly\.com\/|cal\.com\/|[a-z0-9.-]*webex\.com\/)/i;
@@ -853,9 +857,13 @@ export function isExcludedEmailEnvelope(
   if (NON_HR_PAYMENT_BILLING_RE.test(headerText)) {
     return { excluded: true, reason: "payment_billing" };
   }
-  // Always hard-exclude security / OTP / password reset
+  // Always hard-exclude security / OTP / password reset / account verification
   if (NON_HR_SECURITY_OTP_RE.test(headerText)) {
     return { excluded: true, reason: "security_otp" };
+  }
+  // Always hard-exclude outbound application echoes ("Application for X at Y — Candidate Name")
+  if (NON_HR_OUTBOUND_ECHO_RE.test(subject || "")) {
+    return { excluded: true, reason: "outbound_application_echo" };
   }
   // Always hard-exclude EdTech / bootcamp / webinar / course marketing
   if (NON_HR_EDTECH_BOOTCAMP_RE.test(headerText)) {
@@ -1339,10 +1347,10 @@ export function cleanupFalsePositiveGmailData(studentId: number): GmailCleanupSu
       const deliveryNote = String(appRow.delivery_note || "");
       const status = String(appRow.status || "");
 
-      // Auto-created purely by Gmail sync -> safe to delete completely
+      // Auto-created purely by Gmail sync (whether local or restored from serverless overlay) -> safe to delete completely
       if (
         channel === "gmail_sync" &&
-        /auto-detected from gmail/i.test(deliveryNote)
+        !/logged in hr replies/i.test(deliveryNote)
       ) {
         db.prepare("DELETE FROM applications WHERE id = ? AND student_id = ?").run(appId, studentId);
         removedApps++;
@@ -1366,27 +1374,29 @@ export function cleanupFalsePositiveGmailData(studentId: number): GmailCleanupSu
       }
     }
 
-    // Also sweep any orphaned auto-created Gmail applications whose summary/company is clearly non-HR noise
+    // Also sweep ALL orphaned or invalid auto-synced Gmail applications (regardless of delivery_note,
+    // including rows restored from serverless cookie/vault overlays where delivery_note may be empty)
     const autoApps = db
       .prepare(
-        `SELECT a.id, a.company, a.role_title, a.recipient_email, a.reply_summary
+        `SELECT a.id, a.company, a.role_title, a.recipient_email, a.reply_summary, a.status, a.hr_replied, a.delivery_note
          FROM applications a
-         LEFT JOIN gmail_messages gm ON gm.application_id = a.id AND gm.student_id = a.student_id
          WHERE a.student_id = ?
            AND a.channel = 'gmail_sync'
-           AND a.delivery_note LIKE '%Auto-detected from Gmail%'
-           AND gm.id IS NULL`
+           AND COALESCE(a.delivery_note, '') NOT LIKE '%Logged in HR Replies%'`
       )
       .all(studentId) as Array<Record<string, unknown>>;
 
     for (const app of autoApps) {
+      const status = String(app.status || "").toLowerCase();
+      const hrReplied = Number(app.hr_replied || 0);
       const check = classifyJobEmail(
         String(app.role_title || ""),
         String(app.reply_summary || ""),
         String(app.recipient_email || ""),
         String(app.company || "")
       );
-      if (check.excluded || !check.isJobRelated) {
+      const isQueuedOrUnreplied = status === "queued" || (hrReplied === 0 && !["offer", "placed", "interview"].includes(status));
+      if (isQueuedOrUnreplied || check.excluded || !check.isJobRelated) {
         db.prepare("DELETE FROM applications WHERE id = ? AND student_id = ?").run(
           Number(app.id),
           studentId

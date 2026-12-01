@@ -3,6 +3,7 @@ import zlib from "node:zlib";
 import { cookies } from "next/headers";
 import { getDb } from "./db";
 import { isCorruptedFieldValue } from "./resume-parser";
+import { classifyJobEmail } from "./imap-reply-sync";
 
 export const OVERLAY_COOKIE_NAME = "apc_state_overlay";
 export const AUTH_SIGNING_SECRET =
@@ -853,7 +854,7 @@ export function applyServerlessStateOverlay(
         }
       }
 
-      // Upsert recent application statuses / HR replies
+      // Upsert recent application statuses / HR replies (skip non-HR gmail_sync noise)
       if (Array.isArray(payload.recentApps)) {
         const findByJob = db.prepare(
           "SELECT id FROM applications WHERE student_id = ? AND job_id = ? LIMIT 1"
@@ -883,6 +884,20 @@ export function applyServerlessStateOverlay(
         );
 
         for (const a of payload.recentApps) {
+          if (a.channel === "gmail_sync") {
+            const check = classifyJobEmail(
+              a.role_title || "",
+              a.reply_summary || "",
+              "",
+              a.company || ""
+            );
+            const isQueuedOrUnreplied =
+              a.status === "queued" ||
+              (!a.hr_replied && !["offer", "placed", "interview"].includes(a.status));
+            if (isQueuedOrUnreplied || check.excluded || !check.isJobRelated) {
+              continue;
+            }
+          }
           const existing =
             (a.job_id ? findByJob.get(userId, a.job_id) : undefined) ||
             (a.hr_contact_id ? findByHr.get(userId, a.hr_contact_id) : undefined) ||
@@ -942,6 +957,13 @@ export function applyServerlessStateOverlay(
         );
         for (const m of payload.recentInbox) {
           if (!m.message_id) continue;
+          const check = classifyJobEmail(
+            m.subject || "",
+            m.snippet || "",
+            m.from_email || "",
+            m.from_name || ""
+          );
+          if (check.excluded || !check.isJobRelated) continue;
           const matchedApp = m.company
             ? (findCompanyApp.get(userId, `%${m.company.toLowerCase().slice(0, 18)}%`) as
                 | { id: number }
