@@ -1,25 +1,38 @@
 import { EventEmitter } from "node:events";
 
 export type RealtimeEventType =
+  | "hello"
   | "connected"
   | "heartbeat"
   | "auto_apply_progress"
   | "auto_apply_done"
+  | "application_created"
+  | "application_updated"
+  | "gmail_reply"
   | "gmail_reply_detected"
   | "gmail_sync_status"
   | "subscription_updated"
   | "upi_payment_verified"
   | "jobs_synced"
+  | "hackathons_synced"
   | "scheduler_tick"
   | "interview_stage_completed"
   | "persona_updated"
   | "call_session_updated";
 
 export interface RealtimePayload {
+  id?: string;
   type: RealtimeEventType;
   userId?: number | null;
   data: Record<string, unknown>;
   timestamp?: string;
+}
+
+export type NormalizedRealtimeEvent = Required<RealtimePayload>;
+
+interface BufferedRealtimeEvent {
+  event: NormalizedRealtimeEvent;
+  emittedAtMs: number;
 }
 
 interface RealtimeBusStatsState {
@@ -35,9 +48,17 @@ declare global {
   var __apcRealtimeBusStats: RealtimeBusStatsState | undefined;
   // eslint-disable-next-line no-var
   var __apcRealtimeUserStreams: Map<number, Set<() => void>> | undefined;
+  // eslint-disable-next-line no-var
+  var __apcRealtimeEventSeq: number | undefined;
+  // eslint-disable-next-line no-var
+  var __apcRealtimeRecentEvents: BufferedRealtimeEvent[] | undefined;
 }
 
 const INTERNAL_CHANNEL = "apc:realtime:event";
+export const RECENT_EVENT_TTL_MS = 30_000; // 30-second ring buffer for seamless SSE reconnect replay
+const MAX_BUFFERED_EVENTS_GLOBAL = 250;
+const MAX_BUFFERED_EVENTS_PER_USER = 50;
+const EPHEMERAL_EVENT_TYPES = new Set<RealtimeEventType>(["hello", "connected", "heartbeat"]);
 
 function getBus(): EventEmitter {
   if (!globalThis.__apcRealtimeBus) {
@@ -64,6 +85,73 @@ function getUserStreamsMap(): Map<number, Set<() => void>> {
     globalThis.__apcRealtimeUserStreams = new Map<number, Set<() => void>>();
   }
   return globalThis.__apcRealtimeUserStreams;
+}
+
+function getRecentEventsBuffer(): BufferedRealtimeEvent[] {
+  if (!globalThis.__apcRealtimeRecentEvents) {
+    globalThis.__apcRealtimeRecentEvents = [];
+  }
+  return globalThis.__apcRealtimeRecentEvents;
+}
+
+export function nextRealtimeEventId(): string {
+  const seq = (globalThis.__apcRealtimeEventSeq ?? 0) + 1;
+  globalThis.__apcRealtimeEventSeq = seq;
+  return `${Date.now()}-${seq}`;
+}
+
+function pruneRecentEventsBuffer(nowMs = Date.now(), maxAgeMs = RECENT_EVENT_TTL_MS): BufferedRealtimeEvent[] {
+  const buffer = getRecentEventsBuffer();
+  const cutoff = nowMs - maxAgeMs;
+  let firstValidIdx = 0;
+  while (firstValidIdx < buffer.length && buffer[firstValidIdx].emittedAtMs < cutoff) {
+    firstValidIdx += 1;
+  }
+  if (firstValidIdx > 0) {
+    buffer.splice(0, firstValidIdx);
+  }
+  if (buffer.length > MAX_BUFFERED_EVENTS_GLOBAL) {
+    buffer.splice(0, buffer.length - MAX_BUFFERED_EVENTS_GLOBAL);
+  }
+  return buffer;
+}
+
+function appendToRecentEventsBuffer(event: NormalizedRealtimeEvent, nowMs = Date.now()): void {
+  if (EPHEMERAL_EVENT_TYPES.has(event.type)) return;
+  const buffer = pruneRecentEventsBuffer(nowMs);
+  buffer.push({ event, emittedAtMs: nowMs });
+
+  // Enforce per-user ring-buffer cap so a bursty user cannot evict everyone else
+  if (event.userId !== null) {
+    let userCount = 0;
+    for (let i = buffer.length - 1; i >= 0; i -= 1) {
+      if (buffer[i].event.userId === event.userId) {
+        userCount += 1;
+        if (userCount > MAX_BUFFERED_EVENTS_PER_USER) {
+          buffer.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  if (buffer.length > MAX_BUFFERED_EVENTS_GLOBAL) {
+    buffer.splice(0, buffer.length - MAX_BUFFERED_EVENTS_GLOBAL);
+  }
+}
+
+function parseEventIdTimestamp(eventId: string): number | null {
+  const dashIdx = eventId.indexOf("-");
+  const tsPart = dashIdx > 0 ? eventId.slice(0, dashIdx) : eventId;
+  const parsed = Number(tsPart);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function isEventVisibleToSubscriber(
+  event: NormalizedRealtimeEvent,
+  userId: number,
+  isAdmin: boolean
+): boolean {
+  return event.userId === null || isAdmin || event.userId === userId;
 }
 
 /**
@@ -111,33 +199,83 @@ export function registerUserSseStream(
   };
 }
 
-export function publishRealtimeEvent(event: RealtimePayload): void {
+export function publishRealtimeEvent(event: RealtimePayload): NormalizedRealtimeEvent {
   const bus = getBus();
   const stats = getStatsState();
+  const nowMs = Date.now();
 
-  const normalized: Required<RealtimePayload> = {
+  const normalized: NormalizedRealtimeEvent = {
+    id: event.id || nextRealtimeEventId(),
     type: event.type,
     userId: event.userId ?? null,
     data: event.data ?? {},
-    timestamp: event.timestamp || new Date().toISOString(),
+    timestamp: event.timestamp || new Date(nowMs).toISOString(),
   };
 
   stats.totalEventsPublished += 1;
+  appendToRecentEventsBuffer(normalized, nowMs);
   bus.emit(INTERNAL_CHANNEL, normalized);
+  return normalized;
+}
+
+/**
+ * Returns recent buffered events (within the last 30s) visible to this subscriber
+ * that were emitted after `sinceId` (from EventSource `Last-Event-ID`) or `sinceMs`.
+ * Prevents missed events during the 1-3s SSE reconnect gap.
+ */
+export function getRecentRealtimeEvents(
+  userId: number,
+  isAdmin: boolean,
+  options?: {
+    sinceId?: string | null;
+    sinceMs?: number;
+    maxAgeMs?: number;
+  }
+): NormalizedRealtimeEvent[] {
+  const maxAgeMs = options?.maxAgeMs ?? RECENT_EVENT_TTL_MS;
+  const buffer = pruneRecentEventsBuffer(Date.now(), maxAgeMs);
+  if (buffer.length === 0) return [];
+
+  const sinceId = options?.sinceId?.trim() || null;
+  let startIndex = 0;
+  let fallbackSinceMs = typeof options?.sinceMs === "number" ? options.sinceMs : null;
+
+  if (sinceId) {
+    const exactIdx = buffer.findIndex((entry) => entry.event.id === sinceId);
+    if (exactIdx >= 0) {
+      startIndex = exactIdx + 1;
+      fallbackSinceMs = null;
+    } else if (fallbackSinceMs === null) {
+      // If sinceId was an ephemeral hello/heartbeat id or pruned, replay events emitted after its timestamp
+      fallbackSinceMs = parseEventIdTimestamp(sinceId);
+    }
+  }
+
+  const results: NormalizedRealtimeEvent[] = [];
+  for (let i = startIndex; i < buffer.length; i += 1) {
+    const entry = buffer[i];
+    if (fallbackSinceMs !== null && entry.emittedAtMs <= fallbackSinceMs) {
+      continue;
+    }
+    if (isEventVisibleToSubscriber(entry.event, userId, isAdmin)) {
+      results.push(entry.event);
+    }
+  }
+  return results;
 }
 
 export function subscribeRealtimeEvents(
   userId: number,
   isAdmin: boolean,
-  listener: (event: Required<RealtimePayload>) => void
+  listener: (event: NormalizedRealtimeEvent) => void
 ): () => void {
   const bus = getBus();
   const stats = getStatsState();
 
-  const handler = (event: Required<RealtimePayload>) => {
+  const handler = (event: NormalizedRealtimeEvent) => {
     // Broadcast events (userId === null) go to all authenticated subscribers;
     // user-scoped events go to the target user and Placement Cell admins.
-    if (event.userId === null || isAdmin || event.userId === userId) {
+    if (isEventVisibleToSubscriber(event, userId, isAdmin)) {
       try {
         listener(event);
       } catch {
@@ -161,12 +299,15 @@ export function subscribeRealtimeEvents(
 export function getRealtimeStats(): {
   activeSubscribers: number;
   totalEventsPublished: number;
+  bufferedEvents: number;
   startedAt: string;
 } {
   const stats = getStatsState();
+  const bufferedEvents = pruneRecentEventsBuffer().length;
   return {
     activeSubscribers: stats.activeSubscribers,
     totalEventsPublished: stats.totalEventsPublished,
+    bufferedEvents,
     startedAt: stats.startedAt,
   };
 }

@@ -406,6 +406,10 @@ export function StudentPortal({
     suggestedUpgrade?: string;
   } | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
+  const [lastLiveSyncAt, setLastLiveSyncAt] = useState<string | null>(null);
+  const gmailAutoSyncInFlightRef = useRef(false);
+  const lastGmailAutoSyncAtRef = useRef(0);
+  const lastKnownInboxCountRef = useRef(0);
   const [simulatingReply, setSimulatingReply] = useState<string | null>(null);
   const [draftingAiReply, setDraftingAiReply] = useState(false);
   const [sendingAiReply, setSendingAiReply] = useState(false);
@@ -916,12 +920,14 @@ export function StudentPortal({
           }
           if (Array.isArray(boot.inboxMessages)) {
             const msgs: InboxMessageItem[] = boot.inboxMessages;
+            lastKnownInboxCountRef.current = msgs.length;
             setInboxMessages(msgs);
             setSelectedInboxId((prev) => prev ?? (msgs[0]?.id ?? null));
           }
           if (boot.atsOverview) applyAtsPayload(boot.atsOverview);
           if (boot.subscriptionPayload) applySubscriptionPayload(boot.subscriptionPayload);
           if (boot.profilePayload) applyProfilePayload(boot.profilePayload);
+          setLastLiveSyncAt(new Date().toISOString());
           return;
         }
       } catch {
@@ -986,20 +992,28 @@ export function StudentPortal({
         // Ignore transient profile parse errors
       }
     }
+    setLastLiveSyncAt(new Date().toISOString());
   }, [checkAndRestoreVault, onRefreshSession]);
 
   // Live Real-Time Server-Sent Events (SSE) Connection (/api/realtime/stream)
+  // Reconnects cleanly with exponential backoff on Vercel serverless stream recycle
   // Releases HTTP/1.1 sockets immediately on background tabs (document.hidden) & page refresh (beforeunload/pagehide)
   useEffect(() => {
     if (typeof window === "undefined" || typeof EventSource === "undefined") return;
     let unmounted = false;
     let es: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempt = 0;
     let listeners: Array<{ name: string; fn: (ev: MessageEvent) => void }> = [];
 
     const namedEvents = [
+      "hello",
       "connected",
       "heartbeat",
+      "gmail_reply",
       "gmail_reply_detected",
+      "application_created",
+      "application_updated",
       "subscription_updated",
       "jobs_synced",
       "auto_apply_done",
@@ -1007,18 +1021,31 @@ export function StudentPortal({
       "interview_stage_completed",
     ];
 
+    const clearReconnectTimer = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
     const handleEventPayload = (rawData: string, fallbackType?: string) => {
       if (unmounted) return;
+      reconnectAttempt = 0;
       setSseConnected(true);
+      setLastLiveSyncAt(new Date().toISOString());
       try {
         const parsed = rawData ? JSON.parse(rawData) : {};
         const evType = String(parsed?.type || fallbackType || "");
-        if (evType === "connected" || evType === "heartbeat") {
+        if (evType === "hello" || evType === "connected" || evType === "heartbeat") {
           setSseConnected(true);
-        } else if (evType === "gmail_reply_detected") {
+        } else if (evType === "gmail_reply" || evType === "gmail_reply_detected") {
           const comp = parsed?.data?.company ? ` from ${parsed.data.company}` : "";
           notify(`📩 New HR Reply detected in Gmail${comp}!`, "success");
-          void loadData();
+          void loadData(false);
+          void backupVaultToBrowser();
+        } else if (evType === "application_created" || evType === "application_updated") {
+          void loadData(false);
+          void backupVaultToBrowser();
         } else if (evType === "subscription_updated") {
           const newPlan = parsed?.data?.planName || parsed?.data?.planId || "";
           notify(
@@ -1026,17 +1053,17 @@ export function StudentPortal({
             "success"
           );
           setQuotaUpgradeBanner(null);
-          void loadData();
+          void loadData(false);
           void backupVaultToBrowser();
         } else if (evType === "jobs_synced") {
           notify("🌐 Live job feeds synced in real time!", "info");
-          void loadData();
+          void loadData(false);
         } else if (evType === "auto_apply_done") {
-          void loadData();
+          void loadData(false);
           void backupVaultToBrowser();
         } else if (evType === "persona_updated") {
           setQuotaUpgradeBanner(null);
-          void loadData();
+          void loadData(false);
           void backupVaultToBrowser();
         } else if (evType === "interview_stage_completed") {
           const lvl = parsed?.data?.levelNumber || parsed?.data?.level;
@@ -1047,7 +1074,7 @@ export function StudentPortal({
               : "🎙️ Live AI Interview stage completed!",
             "success"
           );
-          void loadData();
+          void loadData(false);
           void backupVaultToBrowser();
         }
       } catch {
@@ -1056,6 +1083,7 @@ export function StudentPortal({
     };
 
     const closeEs = () => {
+      clearReconnectTimer();
       if (es) {
         for (const { name, fn } of listeners) {
           es.removeEventListener(name, fn as EventListener);
@@ -1072,6 +1100,18 @@ export function StudentPortal({
       }
     };
 
+    const scheduleReconnect = () => {
+      if (unmounted) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      clearReconnectTimer();
+      const delayMs = Math.min(20000, Math.round(1500 * Math.pow(2, reconnectAttempt)));
+      reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!unmounted) connectEs();
+      }, delayMs);
+    };
+
     const connectEs = () => {
       if (unmounted || es) return;
       if (typeof document !== "undefined" && document.hidden) return;
@@ -1079,10 +1119,17 @@ export function StudentPortal({
       es = instance;
 
       instance.onopen = () => {
-        if (!unmounted && es === instance) setSseConnected(true);
+        if (!unmounted && es === instance) {
+          reconnectAttempt = 0;
+          setSseConnected(true);
+          setLastLiveSyncAt(new Date().toISOString());
+        }
       };
       instance.onerror = () => {
-        if (!unmounted && es === instance) setSseConnected(false);
+        if (!unmounted && es === instance) {
+          closeEs();
+          scheduleReconnect();
+        }
       };
       instance.onmessage = (ev) => handleEventPayload(ev.data);
 
@@ -1097,8 +1144,9 @@ export function StudentPortal({
       if (typeof document !== "undefined" && document.hidden) {
         closeEs();
       } else if (!unmounted) {
+        reconnectAttempt = 0;
         connectEs();
-        void loadData();
+        void loadData(false);
       }
     };
 
@@ -1122,14 +1170,105 @@ export function StudentPortal({
   }, [loadData, notify, backupVaultToBrowser]);
 
   useEffect(() => {
-    loadData();
+    loadData(false);
     const timer = setInterval(() => {
       if (typeof document === "undefined" || !document.hidden) {
-        loadData();
+        loadData(false);
       }
     }, 25000);
     return () => clearInterval(timer);
   }, [loadData]);
+
+  // Smart Non-Overlapping Live Gmail Auto-Sync Loop (works on Vercel serverless where Node setInterval sleeps)
+  const canLiveSyncGmail = Boolean(
+    gmailLiveConnected ||
+      profile.smtp_verified ||
+      (profile.smtp_user && profile.has_smtp_pass) ||
+      profile.google_gmail_connected
+  );
+
+  const runSilentLiveGmailSync = useCallback(async () => {
+    if (!canLiveSyncGmail || gmailAutoSyncInFlightRef.current) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    gmailAutoSyncInFlightRef.current = true;
+    lastGmailAutoSyncAtRef.current = Date.now();
+    try {
+      const res = await fetch("/api/student/sync-replies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ forceFull: false, silent: true }),
+      }).catch(() => null);
+      if (!res || !res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (!data) return;
+
+      setLastLiveSyncAt(new Date().toISOString());
+      if (data.imapConnected === true || data.mode === "live_gmail_imap") {
+        setGmailLiveConnected(true);
+      }
+
+      const prevCount = lastKnownInboxCountRef.current;
+      const nextMessages: InboxMessageItem[] | null = Array.isArray(data.messages)
+        ? data.messages
+        : null;
+      const nextCount = nextMessages ? nextMessages.length : prevCount;
+      if (nextMessages) {
+        lastKnownInboxCountRef.current = nextMessages.length;
+        setInboxMessages(nextMessages);
+        if (nextMessages[0]) {
+          setSelectedInboxId((prev) => prev ?? nextMessages[0].id);
+        }
+      }
+
+      const newReplies = Number(data.newReplies ?? data.synced ?? 0);
+      const matchedApps = Number(data.matchedApps ?? data.matchedApplications ?? 0);
+      const countDelta = Math.max(0, nextCount - prevCount);
+      if (newReplies > 0 || matchedApps > 0 || countDelta > 0) {
+        const displayCount = Math.max(newReplies, matchedApps, countDelta);
+        void loadData(false);
+        void backupVaultToBrowser();
+        notify(
+          `📩 Live Gmail Sync: ${displayCount} new HR ${displayCount === 1 ? "reply" : "replies"} synced!`,
+          "success"
+        );
+      }
+    } catch {
+      // Silently ignore transient network/serverless errors without spamming toasts
+    } finally {
+      gmailAutoSyncInFlightRef.current = false;
+    }
+  }, [canLiveSyncGmail, loadData, backupVaultToBrowser, notify]);
+
+  useEffect(() => {
+    if (!canLiveSyncGmail || typeof window === "undefined") return;
+    const initialTimer = setTimeout(() => {
+      void runSilentLiveGmailSync();
+    }, 3000);
+    const intervalTimer = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void runSilentLiveGmailSync();
+      }
+    }, 45000);
+    const handleGmailVisibility = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible" &&
+        Date.now() - lastGmailAutoSyncAtRef.current > 20000
+      ) {
+        void runSilentLiveGmailSync();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleGmailVisibility);
+    }
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(intervalTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleGmailVisibility);
+      }
+    };
+  }, [canLiveSyncGmail, runSilentLiveGmailSync]);
 
   // Auto-receive 1-Click LinkedIn Tab Sync, Open Gmail Tab Sync (?gmail_sync=), or Google OAuth callback
   useEffect(() => {
@@ -3364,28 +3503,31 @@ export function StudentPortal({
             </div>
 
             <div className="ms-auto d-flex align-items-center gap-2 flex-shrink-0">
-              {sseConnected && (
+              <span
+                title={
+                  sseConnected
+                    ? `Live Real-Time Stream Connected${
+                        lastLiveSyncAt
+                          ? ` · Last synced ${new Date(lastLiveSyncAt).toLocaleTimeString()}`
+                          : ""
+                      }${canLiveSyncGmail ? " · Gmail Auto-Sync (45s)" : ""}`
+                    : `Live Real-Time Sync Active (reconnecting stream...)${
+                        lastLiveSyncAt
+                          ? ` · Last synced ${new Date(lastLiveSyncAt).toLocaleTimeString()}`
+                          : ""
+                      }`
+                }
+                className="d-none d-lg-inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold text-nowrap"
+              >
                 <span
-                  title="Connected to Real-Time Server-Sent Events (/api/realtime/stream)"
-                  className="d-none d-lg-inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold text-nowrap"
-                >
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                  ● Realtime Live
-                </span>
-              )}
-
-              {!sseConnected && scheduler?.running && (
-                <span
-                  className="badge rounded-pill d-none d-xl-inline-flex align-items-center gap-1.5 px-3 py-2 fw-semibold text-nowrap"
-                  style={{ background: "#ecfdf5", color: "#047857", fontSize: "0.72rem" }}
-                >
-                  <span
-                    className="rounded-circle d-inline-block"
-                    style={{ width: 7, height: 7, background: "#10b981" }}
-                  />
-                  Auto ({scheduler.intervalMinutes}m)
-                </span>
-              )}
+                  className={`h-2 w-2 rounded-full ${
+                    sseConnected || lastLiveSyncAt
+                      ? "bg-emerald-500 animate-pulse"
+                      : "bg-amber-500 animate-pulse"
+                  }`}
+                />
+                {sseConnected || lastLiveSyncAt ? "Live · Real-time" : "Live · Connecting"}
+              </span>
 
               {/* 1-Click Dual Persona Mode Switcher Pill (Student Full Access vs Working Pro) */}
               <div

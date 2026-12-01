@@ -24,59 +24,8 @@ const GENERIC_DOMAINS = new Set([
   "apc.edu",
 ]);
 
-const JOB_PORTAL_DOMAINS = [
-  // India Tech Portals, Campus & Indian IT MNCs
-  "linkedin.com",
-  "naukri.com",
-  "instahyre.com",
-  "hirist.tech",
-  "hirist.com",
-  "cutshort.io",
-  "foundit.in",
-  "monsterindia.com",
-  "internshala.com",
-  "unstop.com",
-  "freshersworld.com",
-  "shine.com",
-  "apna.co",
-  "timesjobs.com",
-  "joinsuperset.com",
-  "cuvette.tech",
-  "geektrust.in",
-  "geektrust.com",
-  "hasjob.co",
-  "ncs.gov.in",
-  "tcs.com",
-  "infosys.com",
-  "wipro.com",
-  "accenture.com",
-  "cognizant.com",
-  "capgemini.com",
-  "techmahindra.com",
-  "hcltech.com",
-  "zoho.com",
-  "zohocorp.com",
-  "freshworks.com",
-  // Big Tech & Frontier AI Labs
-  "google.com",
-  "microsoft.com",
-  "amazon.com",
-  "amazon.jobs",
-  "apple.com",
-  "meta.com",
-  "fb.com",
-  "netflix.com",
-  "nvidia.com",
-  "openai.com",
-  "anthropic.com",
-  "stripe.com",
-  "gitlab.com",
-  "datadoghq.com",
-  "oracle.com",
-  "ibm.com",
-  "sap.com",
-  "adobe.com",
-  // Direct ATS, Salesforce Ecosystem & Big 4 Consulting
+// Dedicated Applicant Tracking System (ATS) domains — genuine employer hiring pipelines
+const ATS_DOMAINS = [
   "greenhouse.io",
   "greenhouse-mail.io",
   "lever.co",
@@ -89,96 +38,182 @@ const JOB_PORTAL_DOMAINS = [
   "bamboohr.com",
   "zohorecruit.com",
   "icims.com",
-  "masonfrank.com",
-  "tenthrevolution.com",
-  "salesforceben.com",
-  "salesforce.com",
-  "trailhead.com",
-  "servicenow.com",
-  "deloitte.com",
-  "pwc.com",
-  "ey.com",
-  "kpmg.com",
-  // International: USA, Canada, UK, Europe, Dubai/UAE, Singapore, Japan & Australia/APAC
+  "successfactors.com",
+  "jobvite.com",
+  "jazzhr.com",
+  "recruitee.com",
+  "breezy.hr",
+  "workable.com",
+  "dover.com",
+  "rippling.com",
+  "taleo.net",
+  "darwinbox.in",
+  "keka.com",
+  "freshteam.com",
+  "joinsuperset.com",
+  "brassring.com",
+  "avature.net",
+];
+
+// Dedicated technical / hiring assessment platforms
+const ASSESSMENT_DOMAINS = [
+  "hackerrankforwork.com",
+  "codility.com",
+  "codesignal.com",
+  "hirepro.in",
+  "mettl.com",
+  "testgorilla.com",
+  "karat.com",
+  "myamcat.com",
+  "amcat.com",
+  "cocubes.com",
+  "glider.ai",
+  "doselect.com",
+  "shl.com",
+  "qualified.io",
+  "coderpad.io",
+];
+
+// Job boards & aggregators that send heavy newsletters/digests/alerts —
+// NEVER auto-accept solely by domain; require explicit direct recruiter/interview/shortlist/offer signals
+const JOB_BOARD_DOMAINS = [
+  "linkedin.com",
+  "naukri.com",
+  "instahyre.com",
+  "hirist.tech",
+  "hirist.com",
+  "cutshort.io",
+  "foundit.in",
+  "monsterindia.com",
+  "monster.com",
+  "internshala.com",
+  "unstop.com",
+  "freshersworld.com",
+  "shine.com",
+  "apna.co",
+  "timesjobs.com",
+  "cuvette.tech",
+  "geektrust.in",
+  "geektrust.com",
   "indeed.com",
   "indeedemail.com",
   "glassdoor.com",
   "dice.com",
-  "builtin.com",
   "ziprecruiter.com",
   "simplyhired.com",
-  "monster.com",
   "careerbuilder.com",
-  "jobbank.gc.ca",
-  "workopolis.com",
-  "roberthalf.com",
-  "ycombinator.com",
-  "workatastartup.com",
-  "python.org",
-  "stackoverflow.com",
-  "github.com",
-  "welcometothejungle.com",
-  "otta.com",
-  "levels.fyi",
-  "techcrunch.com",
-  "ventureloop.com",
-  "aijobs.net",
-  "analyticsvidhya.com",
-  "relocate.me",
-  "honeypot.io",
-  "reed.co.uk",
-  "totaljobs.com",
-  "cv-library.co.uk",
-  "stepstone.de",
-  "stepstone.com",
-  "germantechjobs.de",
-  "swissdevjobs.ch",
-  "eurotechjobs.com",
-  "landing.jobs",
-  "bayt.com",
-  "gulftalent.com",
-  "naukrigulf.com",
-  "mycareersfuture.gov.sg",
-  "jobstreet.com",
-  "jobstreet.com.sg",
-  "japan-dev.com",
-  "japandev.com",
-  "tokyodev.com",
-  "seek.com.au",
-  "seek.co.nz",
-  // Remote-First & Global Freelance / Contract
-  "remoteok.com",
-  "remotive.com",
-  "jobicy.com",
-  "himalayas.app",
-  "themuse.com",
-  "weworkremotely.com",
-  "arbeitnow.com",
-  "workingnomads.com",
-  "dailyremote.com",
-  "remote.io",
-  "nodesk.co",
-  "justremote.co",
-  "pangian.com",
-  "dynamitejobs.com",
-  "remoterocketship.com",
-  "4dayweek.io",
-  "upwork.com",
-  "turing.com",
-  "toptal.com",
-  "arc.dev",
-  "gun.io",
-  "contra.com",
-  "peopleperhour.com",
-  "freelancer.com",
   "wellfound.com",
   "angel.co",
-  // Assessments & Campus Testing
-  "hackerrank.com",
-  "hackerrankforwork.com",
-  "codility.com",
-  "hirepro.in",
+  "naukrigulf.com",
+  "bayt.com",
+  "gulftalent.com",
+  "jobstreet.com",
+  "seek.com.au",
 ];
+
+// EdTech / bootcamp / course / upskilling platforms — promotional "confirm your application" & webinar blasts
+const EDTECH_BOOTCAMP_DOMAINS = [
+  "codingninjas.com",
+  "codingninjas.in",
+  "scaler.com",
+  "interviewbit.com",
+  "upgrad.com",
+  "coursera.org",
+  "udemy.com",
+  "greatlearning.in",
+  "mygreatlearning.com",
+  "simplilearn.com",
+  "newtonschool.co",
+  "masaischool.com",
+  "pwskills.com",
+  "geeksforgeeks.org",
+  "guvi.in",
+  "intellipaat.com",
+  "edureka.co",
+  "nxtwave.tech",
+  "ccbp.in",
+  "almabetter.com",
+  "bosscoderacademy.com",
+  "crio.do",
+  "prepinsta.com",
+  "leetcode.com",
+  "codechef.com",
+  "codecademy.com",
+  "datacamp.com",
+  "edx.org",
+  "pluralsight.com",
+  "skillshare.com",
+  "byjus.com",
+  "unacademy.com",
+  "vedantu.com",
+  "internshalatrainings.com",
+  "preplaced.in",
+  "topmate.io",
+  "acciojob.com",
+  "skillovilla.com",
+  "odinschool.com",
+  "herovired.com",
+  "emeritus.org",
+  "imarticus.org",
+  "boardinfinity.com",
+];
+
+// Payment gateways, hosting, banks, ecommerce, food/travel/streaming — transactional noise unless explicit HR/recruiter
+const TRANSACTIONAL_CONSUMER_DOMAINS = [
+  "razorpay.com",
+  "stripe.com",
+  "payu.in",
+  "payumoney.com",
+  "phonepe.com",
+  "paytm.com",
+  "billdesk.com",
+  "cashfree.com",
+  "ccavenue.com",
+  "instamojo.com",
+  "paypal.com",
+  "wise.com",
+  "hostinger.com",
+  "godaddy.com",
+  "namecheap.com",
+  "hdfcbank.net",
+  "hdfcbank.com",
+  "icicibank.com",
+  "sbi.co.in",
+  "axisbank.com",
+  "kotak.com",
+  "yesbank.in",
+  "idfcfirstbank.com",
+  "indusind.com",
+  "americanexpress.com",
+  "cred.club",
+  "swiggy.in",
+  "zomato.com",
+  "blinkit.com",
+  "zeptonow.com",
+  "uber.com",
+  "olacabs.com",
+  "makemytrip.com",
+  "goibibo.com",
+  "irctc.co.in",
+  "bookmyshow.com",
+  "flipkart.com",
+  "myntra.com",
+  "meesho.com",
+  "nykaa.com",
+  "ajio.com",
+  "bigbasket.com",
+  "netflix.com",
+  "spotify.com",
+  "hotstar.com",
+  "primevideo.com",
+  "jio.com",
+  "airtel.in",
+];
+
+function domainMatchesList(domain: string, list: string[]): boolean {
+  if (!domain) return false;
+  return list.some((d) => domain === d || domain.endsWith(`.${d}`));
+}
 
 // Ambiguous 2-letter English/tech words that should NOT match lowercase prose unless uppercase or domain-matched
 const AMBIGUOUS_TWO_LETTER_BRANDS = new Set([
@@ -748,59 +783,307 @@ function inferCompanyFromSender(fromName: string, fromAddr: string, subject: str
   return "HR / Recruiter";
 }
 
-function classifyJobEmail(subject: string, bodyText: string, fromAddr: string): {
+export interface EmailClassificationResult {
   isJobRelated: boolean;
+  excluded: boolean;
+  exclusionReason?: string;
   category: InboxMessageRecord["category"];
-} {
-  const combined = `${subject}\n${bodyText.slice(0, 1200)}`.toLowerCase();
-  const lowerSub = subject.toLowerCase();
-  const domain = extractDomain(fromAddr);
+  hasGenuineInterviewSignal: boolean;
+}
 
-  // Exclude obvious non-job security/OTP/promotional noise
+// 1. Payments, receipts, invoices, banking, UPI, orders, subscriptions, billing
+const NON_HR_PAYMENT_BILLING_RE =
+  /\b(payment\s+(successful|received|failed|confirmation|receipt|id|declined|pending|due|reminder|processed)|paid\s+successfully|transaction\s+(id|successful|alert|receipt|reference|declined)|tax\s+invoice|invoice\s*(#|no\.?|number|for|attached|ready|generated)|order\s+(confirmed|confirmation|delivered|shipped|cancelled|canceled|id|#\d+)|has\s+shipped|out\s+for\s+delivery|upi\s+(payment|transaction|autopay|mandate|id)|debited\s+from|credited\s+to|bank\s+statement|credit\s+card\s+(statement|bill|payment)|emi\s+(due|paid|reminder)|auto-?pay|subscription\s+(renewed|activated|cancelled|canceled|expired|receipt|billing)|renewal\s+(notice|receipt|successful)|billing\s+(statement|receipt|invoice|summary)|refund\s+(processed|initiated|successful)|amount\s+paid|total\s+paid|payment\s+id\s*[:#]?\s*[a-z0-9_]+|txn\s*id|utr\s*(no|number|:)|gstin|hostinger\s+(renewal|payment|invoice|order)|razorpay\s+software|payment\s+successful\s+for)\b|(?:₹|rs\.?|inr|usd|\$)\s*[\d,]+(?:\.\d{1,2})?\s*(?:paid|debited|credited|received|charged|successfully)\b/i;
+
+// 2. Security alerts, OTPs, 2FA, password resets, account verification
+const NON_HR_SECURITY_OTP_RE =
+  /\b(security\s+alert|2-step\s+verification|two-factor|app\s+password|sign-?in\s+(attempt|alert|from|detected)|new\s+sign-?in|password\s+reset|reset\s+your\s+password|verify\s+your\s+(email|account|identity)|one-?time\s+password|\botp\b|verification\s+code|login\s+code|suspicious\s+(activity|sign-?in)|device\s+login|recovery\s+email|account\s+recovery)\b/i;
+
+// 3. EdTech, bootcamps, courses, webinars, workshops, upskilling marketing
+const NON_HR_EDTECH_BOOTCAMP_RE =
+  /\b(job\s+bootcamp|coding\s+bootcamp|data\s+(science|analytics)\s+bootcamp|full\s*-?\s*stack\s+bootcamp|coding\s+ninjas|newton\s+school|masai\s+school|scaler\s+academy|great\s+learning|simplilearn|upgrad|pw\s*skills|nxt\s*wave|alma\s*better|bosscoder|acciojob|preplaced|upskill|masterclass|free\s+webinar|live\s+webinar|register\s+for\s+(the\s+)?(webinar|workshop|masterclass)|workshop\s+on|enroll\s+now|enrol\s+now|confirm\s+your\s+(seat|spot|registration)|confirm\s+your\s+application\s+to\s+learn|scholarship\s+test|batch\s+starts|limited\s+seats|certification\s+program|pg\s+program|post\s+graduate\s+program|career\s+camp|placement\s+guarantee\s+(course|program)|book\s+a\s+free\s+(demo|session|class|counselling|counseling)|early\s+bird\s+discount|flat\s+\d+%\s+off|course\s+curriculum|download\s+brochure|learn\s+how\s+.{3,60}\s+becomes)\b/i;
+
+// 4. Job-board automated weekly/daily digests, apply-feedback, job alerts, profile promos & newsletters
+const NON_HR_JOB_BOARD_DIGEST_RE =
+  /\b(feedback\s+on\s+your\s+.{0,30}(job\s+)?applies|check\s+out\s+how\s+many\s+of\s+your\s+applies|applies\s+done\s+since\s+last\s+week|weekly\s+(job\s+)?(digest|summary|roundup|report|update|newsletter)|daily\s+(job\s+)?(digest|alert|alerts|roundup)|new\s+jobs?\s+(for\s+you|matching\s+your|you\s+may\s+like|based\s+on|in\s+your)|top\s+jobs?\s+for\s+you|recommended\s+jobs?|jobs?\s+recommended\s+for|\d+\+?\s+new\s+jobs?\b|job\s+alerts?\b|people\s+also\s+viewed|who\s+viewed\s+your\s+profile|profile\s+(views|appearances|strength|score|completeness)|complete\s+your\s+profile|boost\s+your\s+(profile|resume|chances)|resume\s+(score|review\s+service|writing\s+service|display|spotlight)|featured\s+profile|naukri\s+fastforward|fastforward|linkedin\s+premium|try\s+premium|inmail\s+credits|trending\s+jobs|hiring\s+now\s+near\s+you|companies\s+actively\s+hiring|apply\s+to\s+these\s+jobs|similar\s+jobs\s+for\s+you|saved\s+search|career\s+advice|unsubscribe\s+from\s+job\s+alerts|jobs\s+you\s+might\s+be\s+interested\s+in|your\s+job\s+search\s+activity)\b/i;
+
+// 5. General marketing / promotional blasts & transactional sender local-parts
+const NON_HR_MARKETING_PROMO_RE =
+  /\b(limited\s+time\s+offer|flash\s+sale|exclusive\s+offer|special\s+discount|use\s+code\s+[a-z0-9]+|coupon\s+code|black\s+friday|cyber\s+monday|diwali\s+sale|festive\s+sale|upgrade\s+your\s+plan|claim\s+your\s+(discount|reward|cashback)|swiggy|zomato|amazon\.in\s+order|flipkart\s+order)\b/i;
+
+const NON_HR_SENDER_LOCALPART_RE =
+  /^(billing|payments?|invoices?|receipts?|orders?|security|account-security|alerts?|transactions?|statements?|newsletters?|marketing|promos?|promotions?|offers?|deals?|digest|jobalerts?|job-alerts?|recommendations?|recommended|weekly|daily|webinars?|events?|bootcamp|courses?|learn|admissions?|counsellor|counselor|sales|growth|campaigns?|mailer|feedback|survey|support|helpdesk|noreply-billing|no-reply-billing)[._-]?/i;
+
+const EXPLICIT_HR_SENDER_LOCALPART_RE =
+  /(^|[._-])(hr|careers?|jobs?|talent|recruit(ing|ment|er)?|hiring|placements?|people|ta|campus)([._-]|@|$)/i;
+
+// Strict positive HR / Hiring / Interview / Offer / Assessment patterns
+const GENUINE_OFFER_RE =
+  /\b(offer\s+letter|pleased\s+to\s+offer|delighted\s+to\s+offer|excited\s+to\s+offer|job\s+offer|offer\s+of\s+employment|letter\s+of\s+intent|\bloi\b|joining\s+letter|appointment\s+letter|selected\s+for\s+the\s+(role|position|internship)|congratulations.{0,40}(selected|offered|joining)|ctc\s*breakup|compensation\s+package|formal\s+offer)\b/i;
+
+const GENUINE_INTERVIEW_RE =
+  /\b(invitation\s+to\s+interview|interview\s+invitation|interview\s+invite|interview\s+scheduled|scheduled\s+(an?|your)\s+interview|schedule\s+(an?|your)\s+(technical|hr|hiring|panel|final|first|second|initial|video|phone)?\s*interview|scheduling\s+(an?|your)\s+interview|interview\s+confirmation|confirmed.{0,25}interview|interview\s+(slot|slots|details|schedule|link|round)|book\s+(a|your)\s+(interview|slot)|select\s+(a|your)\s+(interview\s+)?slot|shortlisted\s+for\s+(the\s+)?(next|technical|hr|managerial|final|first|second|l1|l2|interview)\s+round|technical\s+(interview|round)|hr\s+(interview|round)|hiring\s+manager\s+(interview|call|round)|managerial\s+round|final\s+round|panel\s+interview|phone\s+screen(ing)?|screening\s+call|introductory\s+call\s+with.{0,30}(hr|recruiter|hiring|team|manager)|video\s+interview|live\s+interview)\b/i;
+
+const VIDEO_OR_SCHEDULING_LINK_RE =
+  /https?:\/\/(?:meet\.google\.com\/[a-z0-9-]+|[a-z0-9.-]*zoom\.us\/[jw]\/|teams\.(?:microsoft|live)\.com\/|calendly\.com\/|cal\.com\/|[a-z0-9.-]*webex\.com\/)/i;
+
+const HIRING_CONTEXT_FOR_MEETING_RE =
+  /\b(interview|recruiter|recruiting|talent\s+acquisition|hiring\s+(team|manager|panel)|shortlisted|candidate|application\s+for|role\s+of|position\s+of|hr\s+round|technical\s+round|screening)\b/i;
+
+const GENUINE_ASSESSMENT_RE =
+  /\b(online\s+(technical\s+)?assessment|coding\s+(test|assessment|challenge|round)|technical\s+(assessment|test)|aptitude\s+test|take-home\s+(assignment|project|challenge)|assessment\s+(link|invitation|invite|test)|hackerrank\s+(test|assessment|challenge|invite)|codility\s+(test|assessment|invite)|codesignal\s+(test|assessment|invite)|hirepro\s+(test|assessment)|mettl\s+(test|assessment)|testgorilla)\b/i;
+
+const DIRECT_HR_REPLY_RE =
+  /\b(shortlisted\s+(your\s+profile|for\s+the)|profile\s+(has\s+been|is)\s+shortlisted|hiring\s+(team|manager)|talent\s+acquisition|recruiting\s+team|share\s+your\s+(availability|updated\s+resume|resume|cv|current\s+ctc|expected\s+ctc)|expected\s+ctc|current\s+ctc|notice\s+period|discuss\s+(the|this)\s+(role|position|opportunity)|moving\s+forward\s+with\s+your\s+application|next\s+steps\s+for\s+(the|your)|replied\s+to\s+your\s+application|sent\s+you\s+a\s+(direct\s+)?message\s+regarding|recruiter\s+message|recruiter\s+has\s+reached\s+out|interested\s+in\s+your\s+profile)\b/i;
+
+const APPLICATION_UPDATE_RE =
+  /\b(thank\s+you\s+for\s+applying|thanks\s+for\s+applying|application\s+(received|submitted|confirmation|status|update)|we\s+have\s+received\s+your\s+application|update\s+on\s+your\s+application|unfortunately.{0,40}(not\s+moving\s+forward|not\s+selected|other\s+candidates|decided\s+not\s+to\s+proceed)|position\s+has\s+been\s+filled|application\s+is\s+under\s+review)\b/i;
+
+export function isExcludedEmailEnvelope(
+  fromAddr: string,
+  fromName: string,
+  subject: string
+): { excluded: boolean; reason?: string } {
+  const lowerAddr = (fromAddr || "").toLowerCase().trim();
+  const localPart = lowerAddr.split("@")[0] || "";
+  const domain = extractDomain(lowerAddr);
+  const headerText = `${fromName || ""}\n${subject || ""}`;
+
+  // Always hard-exclude payments, invoices, receipts, orders, banking
+  if (NON_HR_PAYMENT_BILLING_RE.test(headerText)) {
+    return { excluded: true, reason: "payment_billing" };
+  }
+  // Always hard-exclude security / OTP / password reset
+  if (NON_HR_SECURITY_OTP_RE.test(headerText)) {
+    return { excluded: true, reason: "security_otp" };
+  }
+  // Always hard-exclude EdTech / bootcamp / webinar / course marketing
+  if (NON_HR_EDTECH_BOOTCAMP_RE.test(headerText)) {
+    return { excluded: true, reason: "edtech_bootcamp" };
+  }
+  // Always hard-exclude job-board digests, weekly apply feedback, job alerts
+  if (NON_HR_JOB_BOARD_DIGEST_RE.test(headerText)) {
+    return { excluded: true, reason: "job_board_digest" };
+  }
+  // General marketing/promo blasts without explicit hiring offer/interview
+  if (NON_HR_MARKETING_PROMO_RE.test(headerText) && !GENUINE_INTERVIEW_RE.test(headerText) && !GENUINE_OFFER_RE.test(headerText)) {
+    return { excluded: true, reason: "marketing_promo" };
+  }
+  // EdTech domains: exclude unless explicitly an employer hiring interview/offer (and no bootcamp/course/learn/webinar text)
+  if (domainMatchesList(domain, EDTECH_BOOTCAMP_DOMAINS)) {
+    const isGenuineEmployerHiring =
+      EXPLICIT_HR_SENDER_LOCALPART_RE.test(localPart) &&
+      (GENUINE_INTERVIEW_RE.test(headerText) || GENUINE_OFFER_RE.test(headerText)) &&
+      !/\b(bootcamp|course|webinar|workshop|learn|enroll|batch|program|upskill|class|session)\b/i.test(headerText);
+    if (!isGenuineEmployerHiring) {
+      return { excluded: true, reason: "edtech_domain" };
+    }
+  }
+  // Transactional / billing / marketing sender local-parts (unless ATS/assessment or explicit interview/offer)
   if (
-    /security alert|2-step verification|app password|sign-in attempt|password reset|bank statement|upi|swiggy|zomato|amazon\.in order/i.test(
-      lowerSub
+    NON_HR_SENDER_LOCALPART_RE.test(localPart) &&
+    !domainMatchesList(domain, ATS_DOMAINS) &&
+    !domainMatchesList(domain, ASSESSMENT_DOMAINS) &&
+    !GENUINE_INTERVIEW_RE.test(headerText) &&
+    !GENUINE_OFFER_RE.test(headerText) &&
+    !GENUINE_ASSESSMENT_RE.test(headerText)
+  ) {
+    return { excluded: true, reason: "transactional_sender" };
+  }
+  // Pure consumer/payment domains without HR sender or explicit interview/offer/assessment
+  if (
+    domainMatchesList(domain, TRANSACTIONAL_CONSUMER_DOMAINS) &&
+    !EXPLICIT_HR_SENDER_LOCALPART_RE.test(localPart) &&
+    !GENUINE_INTERVIEW_RE.test(headerText) &&
+    !GENUINE_OFFER_RE.test(headerText) &&
+    !GENUINE_ASSESSMENT_RE.test(headerText)
+  ) {
+    return { excluded: true, reason: "consumer_transactional_domain" };
+  }
+
+  return { excluded: false };
+}
+
+export function classifyJobEmail(
+  subject: string,
+  bodyText: string,
+  fromAddr: string,
+  fromName = ""
+): EmailClassificationResult {
+  const lowerAddr = (fromAddr || "").toLowerCase().trim();
+  const localPart = lowerAddr.split("@")[0] || "";
+  const domain = extractDomain(lowerAddr);
+  const bodyHead = (bodyText || "").slice(0, 1600);
+  const combined = `${fromName || ""}\n${subject || ""}\n${bodyHead}`;
+
+  // 1. Strict Negative Blocklist / Exclusion Gate (checked FIRST — overrides everything!)
+  const envCheck = isExcludedEmailEnvelope(lowerAddr, fromName, subject);
+  if (envCheck.excluded) {
+    return {
+      isJobRelated: false,
+      excluded: true,
+      exclusionReason: envCheck.reason,
+      category: "application_update",
+      hasGenuineInterviewSignal: false,
+    };
+  }
+
+  if (NON_HR_PAYMENT_BILLING_RE.test(combined)) {
+    return {
+      isJobRelated: false,
+      excluded: true,
+      exclusionReason: "payment_billing",
+      category: "application_update",
+      hasGenuineInterviewSignal: false,
+    };
+  }
+
+  if (NON_HR_SECURITY_OTP_RE.test(combined)) {
+    return {
+      isJobRelated: false,
+      excluded: true,
+      exclusionReason: "security_otp",
+      category: "application_update",
+      hasGenuineInterviewSignal: false,
+    };
+  }
+
+  if (NON_HR_EDTECH_BOOTCAMP_RE.test(combined)) {
+    return {
+      isJobRelated: false,
+      excluded: true,
+      exclusionReason: "edtech_bootcamp",
+      category: "application_update",
+      hasGenuineInterviewSignal: false,
+    };
+  }
+
+  if (NON_HR_JOB_BOARD_DIGEST_RE.test(combined)) {
+    return {
+      isJobRelated: false,
+      excluded: true,
+      exclusionReason: "job_board_digest",
+      category: "application_update",
+      hasGenuineInterviewSignal: false,
+    };
+  }
+
+  if (
+    NON_HR_MARKETING_PROMO_RE.test(combined) &&
+    !GENUINE_INTERVIEW_RE.test(combined) &&
+    !GENUINE_OFFER_RE.test(combined)
+  ) {
+    return {
+      isJobRelated: false,
+      excluded: true,
+      exclusionReason: "marketing_promo",
+      category: "application_update",
+      hasGenuineInterviewSignal: false,
+    };
+  }
+
+  // 2. Domain & Sender Role Signals
+  const fromAts = domainMatchesList(domain, ATS_DOMAINS);
+  const fromAssessmentPlatform = domainMatchesList(domain, ASSESSMENT_DOMAINS);
+  const fromJobBoard = domainMatchesList(domain, JOB_BOARD_DOMAINS);
+  const fromTransactionalDomain = domainMatchesList(domain, TRANSACTIONAL_CONSUMER_DOMAINS);
+  const hrSender = EXPLICIT_HR_SENDER_LOCALPART_RE.test(localPart) || EXPLICIT_HR_SENDER_LOCALPART_RE.test(lowerAddr);
+
+  // 3. Strict Positive Classification Signals
+  const isOffer = GENUINE_OFFER_RE.test(combined);
+  const hasMeetingLinkWithHiringContext =
+    VIDEO_OR_SCHEDULING_LINK_RE.test(combined) && HIRING_CONTEXT_FOR_MEETING_RE.test(combined);
+  const isInterview = GENUINE_INTERVIEW_RE.test(combined) || hasMeetingLinkWithHiringContext;
+  const isAssessment =
+    GENUINE_ASSESSMENT_RE.test(combined) ||
+    (fromAssessmentPlatform && /\b(test|assessment|challenge|invite|invitation|link|complete|deadline)\b/i.test(combined));
+  const isDirectHrReply = DIRECT_HR_REPLY_RE.test(combined);
+  const isApplicationUpdate = APPLICATION_UPDATE_RE.test(combined);
+
+  // For payment/commerce/consumer domains (Razorpay, Stripe, Amazon, Flipkart, etc.),
+  // require explicit HR sender OR explicit offer/interview/assessment/direct HR reply
+  if (fromTransactionalDomain && !hrSender && !isOffer && !isInterview && !isAssessment && !isDirectHrReply) {
+    return {
+      isJobRelated: false,
+      excluded: true,
+      exclusionReason: "consumer_transactional_domain",
+      category: "application_update",
+      hasGenuineInterviewSignal: false,
+    };
+  }
+
+  // For job-board domains (Naukri, LinkedIn, Indeed, Internshala, Unstop, etc.),
+  // NEVER auto-accept just because of the domain! Require genuine offer/interview/assessment/direct HR reply/application update.
+  if (fromJobBoard) {
+    if (isOffer) {
+      return { isJobRelated: true, excluded: false, category: "offer", hasGenuineInterviewSignal: true };
+    }
+    if (isInterview) {
+      return { isJobRelated: true, excluded: false, category: "interview", hasGenuineInterviewSignal: true };
+    }
+    if (isAssessment) {
+      return { isJobRelated: true, excluded: false, category: "assessment", hasGenuineInterviewSignal: true };
+    }
+    if (isDirectHrReply) {
+      return { isJobRelated: true, excluded: false, category: "hr_reply", hasGenuineInterviewSignal: false };
+    }
+    if (isApplicationUpdate) {
+      return { isJobRelated: true, excluded: false, category: "application_update", hasGenuineInterviewSignal: false };
+    }
+    return {
+      isJobRelated: false,
+      excluded: true,
+      exclusionReason: "job_board_non_actionable",
+      category: "application_update",
+      hasGenuineInterviewSignal: false,
+    };
+  }
+
+  // 4. Priority-ordered Positive Classification for Employers, Direct Recruiters & ATS
+  if (isOffer) {
+    return { isJobRelated: true, excluded: false, category: "offer", hasGenuineInterviewSignal: true };
+  }
+  if (isInterview) {
+    return { isJobRelated: true, excluded: false, category: "interview", hasGenuineInterviewSignal: true };
+  }
+  if (isAssessment) {
+    return { isJobRelated: true, excluded: false, category: "assessment", hasGenuineInterviewSignal: true };
+  }
+  // Automated "thank you for applying" / "application received" / rejection notices often mention
+  // "hiring team" or "recruiting team" in boilerplate — keep them as application_update unless
+  // there is an explicit actionable recruiter shortlist/availability/CTC request!
+  const hasActionableHrFollowup =
+    /\b(shortlisted|share\s+your\s+(availability|updated\s+resume|resume|cv|current\s+ctc|expected\s+ctc)|expected\s+ctc|current\s+ctc|notice\s+period|discuss\s+(the|this)\s+(role|position|opportunity)|moving\s+forward\s+with\s+your\s+application|replied\s+to\s+your\s+application)\b/i.test(
+      combined
+    );
+  if (
+    isApplicationUpdate &&
+    !hasActionableHrFollowup &&
+    (fromAts || hrSender || /\b(application|role|position|candidate|applying)\b/i.test(subject))
+  ) {
+    return { isJobRelated: true, excluded: false, category: "application_update", hasGenuineInterviewSignal: false };
+  }
+  if (isDirectHrReply) {
+    return { isJobRelated: true, excluded: false, category: "hr_reply", hasGenuineInterviewSignal: false };
+  }
+  if (fromAts && /\b(application|candidate|role|position|hiring|interview|offer|status)\b/i.test(combined)) {
+    return { isJobRelated: true, excluded: false, category: "application_update", hasGenuineInterviewSignal: false };
+  }
+  if (
+    hrSender &&
+    /\b(application|candidate|resume|cv|shortlist|interview|role|position|opening|hiring|offer|ctc|availability|notice\s+period)\b/i.test(
+      combined
     )
   ) {
-    return { isJobRelated: false, category: "application_update" };
+    return { isJobRelated: true, excluded: false, category: "hr_reply", hasGenuineInterviewSignal: false };
   }
 
-  const fromPortal = JOB_PORTAL_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`));
-  const hrSender = /\b(hr|careers|jobs|talent|recruit|hiring|placement|people)\b/i.test(fromAddr);
-
-  const isOffer =
-    /\boffer letter\b|\bpleased to offer\b|\bjob offer\b|\boffer of employment\b|\bselected for the role\b|\bcongratulations.*selected\b|\bjoining letter\b/i.test(
-      combined
-    );
-  const isInterview =
-    /\binterview\b|\bshortlisted for.*round\b|\btechnical round\b|\bhr round\b|\bmanagerial round\b|\bschedule a call\b|\binvitation to interview\b|meet\.google\.com|zoom\.us\/j\/|teams\.microsoft\.com/i.test(
-      combined
-    );
-  const isAssessment =
-    /\bonline assessment\b|\bcoding test\b|\bhackerrank\b|\bcodility\b|\baptitude test\b|\btechnical assessment\b|\btake-home assignment\b/i.test(
-      combined
-    );
-  const isJobSignals =
-    isOffer ||
-    isInterview ||
-    isAssessment ||
-    fromPortal ||
-    hrSender ||
-    /\bapplication for\b|\byour application\b|\bthank you for applying\b|\bshortlisted\b|\bresume\b|\bhiring team\b|\btalent acquisition\b|\brecruiter\b|\bjob opportunity\b|\brole of\b|\bopening for\b/i.test(
-      combined
-    );
-
-  if (!isJobSignals) {
-    return { isJobRelated: false, category: "application_update" };
-  }
-
-  if (isOffer) return { isJobRelated: true, category: "offer" };
-  if (isInterview) return { isJobRelated: true, category: "interview" };
-  if (isAssessment) return { isJobRelated: true, category: "assessment" };
-  if (fromPortal && /thank you for applying|application received|application sent|job alert/i.test(combined)) {
-    return { isJobRelated: true, category: "application_update" };
-  }
-  return { isJobRelated: true, category: "hr_reply" };
+  return {
+    isJobRelated: false,
+    excluded: false,
+    category: "application_update",
+    hasGenuineInterviewSignal: false,
+  };
 }
 
 export function getStudentGmailSyncTelemetry(studentId: number): GmailSyncTelemetry {
@@ -949,7 +1232,183 @@ export function backfillManualRepliesToInbox(studentId?: number) {
   }
 }
 
+export interface GmailCleanupSummary {
+  removedMessages: number;
+  removedApps: number;
+  cleanedApps: number;
+  reclassifiedMessages: number;
+  changed: boolean;
+}
+
+/**
+ * Self-healing cleanup for already-synced live users:
+ * Purges false-positive non-HR gmail_messages (payment receipts, EdTech bootcamps,
+ * job-board digests) and cleans up auto-created false-positive `applications` rows
+ * created ONLY by Gmail sync — never touching manually logged or legitimate applications.
+ */
+export function cleanupFalsePositiveGmailData(studentId: number): GmailCleanupSummary {
+  const db = getDb();
+  let removedMessages = 0;
+  let removedApps = 0;
+  let cleanedApps = 0;
+  let reclassifiedMessages = 0;
+
+  try {
+    const syncedMessages = db
+      .prepare(
+        `SELECT id, application_id, message_id, from_name, from_email, subject, snippet, body_text, category, source_type
+         FROM gmail_messages
+         WHERE student_id = ?
+           AND source_type IN ('gmail_imap', 'gmail_oauth', 'gmail_web_sync')
+           AND message_id NOT LIKE 'sim-gmail-%'`
+      )
+      .all(studentId) as Array<Record<string, unknown>>;
+
+    const affectedAppIds = new Set<number>();
+
+    for (const row of syncedMessages) {
+      const msgDbId = Number(row.id);
+      const appId = row.application_id ? Number(row.application_id) : null;
+      const fromName = String(row.from_name || "");
+      const fromEmail = String(row.from_email || "");
+      const subject = String(row.subject || "");
+      const bodyText = String(row.body_text || row.snippet || "");
+      const currentCategory = String(row.category || "hr_reply");
+
+      const classification = classifyJobEmail(subject, bodyText, fromEmail, fromName);
+
+      if (classification.excluded || !classification.isJobRelated) {
+        db.prepare("DELETE FROM gmail_messages WHERE id = ? AND student_id = ?").run(msgDbId, studentId);
+        removedMessages++;
+        if (appId) {
+          affectedAppIds.add(appId);
+        }
+        continue;
+      }
+
+      // Re-classify previously over-promoted messages (e.g. generic update -> application_update)
+      if (classification.category !== currentCategory) {
+        db.prepare("UPDATE gmail_messages SET category = ? WHERE id = ? AND student_id = ?").run(
+          classification.category,
+          msgDbId,
+          studentId
+        );
+        reclassifiedMessages++;
+      }
+
+      // If a legitimate hr_reply or application_update previously stamped "HR Screening" into interview_round, clear it
+      if (
+        appId &&
+        (classification.category === "hr_reply" || classification.category === "application_update")
+      ) {
+        const res = db
+          .prepare(
+            `UPDATE applications
+             SET interview_round = '',
+                 status = CASE WHEN status = 'interview' AND meeting_link = '' THEN 'replied' ELSE status END,
+                 updated_at = datetime('now')
+             WHERE id = ? AND student_id = ?
+               AND interview_round IN ('HR Screening', 'HR Screening Reply')
+               AND meeting_link = ''
+               AND status NOT IN ('offer', 'placed')`
+          )
+          .run(appId, studentId);
+        if (Number(res.changes || 0) > 0) {
+          cleanedApps++;
+        }
+      }
+    }
+
+    // Reconcile applications linked to purged false-positive messages
+    for (const appId of affectedAppIds) {
+      const remainingMsg = db
+        .prepare("SELECT id FROM gmail_messages WHERE student_id = ? AND application_id = ? LIMIT 1")
+        .get(studentId, appId);
+      if (remainingMsg) continue;
+
+      const appRow = db
+        .prepare(
+          `SELECT id, channel, delivery_note, status, interview_round
+           FROM applications
+           WHERE id = ? AND student_id = ?`
+        )
+        .get(appId, studentId) as Record<string, unknown> | undefined;
+      if (!appRow) continue;
+
+      const channel = String(appRow.channel || "");
+      const deliveryNote = String(appRow.delivery_note || "");
+      const status = String(appRow.status || "");
+
+      // Auto-created purely by Gmail sync -> safe to delete completely
+      if (
+        channel === "gmail_sync" &&
+        /auto-detected from gmail/i.test(deliveryNote)
+      ) {
+        db.prepare("DELETE FROM applications WHERE id = ? AND student_id = ?").run(appId, studentId);
+        removedApps++;
+      } else if (status !== "placed" && status !== "offer") {
+        // Legitimate student application that was falsely tagged by a noise email -> revert false reply fields
+        const res = db
+          .prepare(
+            `UPDATE applications
+             SET hr_replied = 0,
+                 status = CASE WHEN status IN ('replied', 'interview') THEN 'submitted' ELSE status END,
+                 interview_round = CASE WHEN interview_round IN ('HR Screening', 'HR Screening Reply', 'Interview Scheduled', 'HR / Technical Interview') THEN '' ELSE interview_round END,
+                 reply_summary = '',
+                 reply_received_at = '',
+                 updated_at = datetime('now')
+             WHERE id = ? AND student_id = ?`
+          )
+          .run(appId, studentId);
+        if (Number(res.changes || 0) > 0) {
+          cleanedApps++;
+        }
+      }
+    }
+
+    // Also sweep any orphaned auto-created Gmail applications whose summary/company is clearly non-HR noise
+    const autoApps = db
+      .prepare(
+        `SELECT a.id, a.company, a.role_title, a.recipient_email, a.reply_summary
+         FROM applications a
+         LEFT JOIN gmail_messages gm ON gm.application_id = a.id AND gm.student_id = a.student_id
+         WHERE a.student_id = ?
+           AND a.channel = 'gmail_sync'
+           AND a.delivery_note LIKE '%Auto-detected from Gmail%'
+           AND gm.id IS NULL`
+      )
+      .all(studentId) as Array<Record<string, unknown>>;
+
+    for (const app of autoApps) {
+      const check = classifyJobEmail(
+        String(app.role_title || ""),
+        String(app.reply_summary || ""),
+        String(app.recipient_email || ""),
+        String(app.company || "")
+      );
+      if (check.excluded || !check.isJobRelated) {
+        db.prepare("DELETE FROM applications WHERE id = ? AND student_id = ?").run(
+          Number(app.id),
+          studentId
+        );
+        removedApps++;
+      }
+    }
+  } catch {
+    // Non-fatal safeguard
+  }
+
+  return {
+    removedMessages,
+    removedApps,
+    cleanedApps,
+    reclassifiedMessages,
+    changed: removedMessages > 0 || removedApps > 0 || cleanedApps > 0 || reclassifiedMessages > 0,
+  };
+}
+
 export function listStudentInboxMessages(studentId: number): InboxMessageRecord[] {
+  cleanupFalsePositiveGmailData(studentId);
   backfillManualRepliesToInbox(studentId);
   const db = getDb();
   const rows = db
@@ -1040,7 +1499,14 @@ function processSingleIncomingEmailIntoDb(params: {
   const db = getDb();
   const fromDomain = extractDomain(fromAddr);
 
-  // 1. Match against ALL 830+ (up to 5,000) student applications using brand-root + role overlap
+  // 1. Strict Negative Exclusion & HR Relevance Classification FIRST —
+  // Matching a company in hr_contacts or applications MUST NEVER override payment/receipt/edtech/digest exclusions!
+  const classification = classifyJobEmail(subject, bodyText, fromAddr, fromName);
+  if (classification.excluded) {
+    return { saved: false, newReply: false, interviewDetected: false };
+  }
+
+  // 2. Match against ALL 830+ (up to 5,000) student applications using brand-root + role overlap
   let matchApp = findBestMatchingApplication(apps, {
     fromAddr,
     fromDomain,
@@ -1049,7 +1515,7 @@ function processSingleIncomingEmailIntoDb(params: {
     bodyText,
   });
 
-  // 2. Check if sender matches an HR contact in our 182+ HR database
+  // 3. Check if sender matches an HR contact in our 182+ HR database
   const matchedHr = hrContacts.find(
     (h) =>
       (fromAddr && h.email === fromAddr) ||
@@ -1058,10 +1524,19 @@ function processSingleIncomingEmailIntoDb(params: {
         normalizeCompanyBrandRoot(fromName) === h.brandRoot)
   );
 
-  // 3. Classify job/HR/interview relevance
-  const classification = classifyJobEmail(subject, bodyText, fromAddr);
-  if (!matchApp && !matchedHr && !classification.isJobRelated) {
-    return { saved: false, newReply: false, interviewDetected: false };
+  // 4. Positive HR relevance gate:
+  // If classifyJobEmail did not detect genuine job/HR signals, only allow if it's a direct reply
+  // to an applied company or exact HR contact email with recruiting/application context.
+  if (!classification.isJobRelated) {
+    const isDirectReplyToTracked =
+      Boolean(matchApp || (matchedHr && matchedHr.email === fromAddr)) &&
+      (/^re:\s*/i.test(subject) || EXPLICIT_HR_SENDER_LOCALPART_RE.test(fromAddr)) &&
+      /\b(application|role|position|resume|cv|candidate|hiring|interview|shortlist|opportunity|call|connect|team)\b/i.test(
+        `${subject}\n${bodyText.slice(0, 900)}`
+      );
+    if (!isDirectReplyToTracked) {
+      return { saved: false, newReply: false, interviewDetected: false };
+    }
   }
 
   const category: InboxMessageRecord["category"] = classification.isJobRelated
@@ -1087,22 +1562,19 @@ function processSingleIncomingEmailIntoDb(params: {
   let newReply = false;
   let interviewDetected = false;
 
-  // 4. Auto-create application row in Tracker if actionable reply arrives without existing row
-  if (!matchApp && ["offer", "interview", "assessment", "hr_reply"].includes(category)) {
+  // 5. Auto-create application row in Tracker ONLY for high-confidence offer/interview/assessment
+  //    when no tracked application exists — NEVER inflate TOTAL TRACKED / APPLIED from generic or unapplied emails!
+  if (!matchApp && ["offer", "interview", "assessment"].includes(category)) {
     const autoStatus =
       category === "offer"
         ? "offer"
-        : category === "interview" || category === "assessment"
-          ? "interview"
-          : "replied";
+        : "interview";
     const autoRound =
       category === "offer"
         ? "Offer / Selected"
         : category === "assessment"
           ? "Online Assessment"
-          : category === "interview"
-            ? "HR / Technical Interview"
-            : "HR Screening";
+          : "HR / Technical Interview";
     const jobCat = inferJobCategory(roleTitle, companyName);
 
     const insertApp = db
@@ -1159,6 +1631,7 @@ function processSingleIncomingEmailIntoDb(params: {
               ? matchApp.status
               : "replied";
 
+    // STRICT GATE: Only stamp interview_round when genuine offer/assessment/interview is detected
     const nextRound =
       category === "offer"
         ? "Offer / Placed"
@@ -1166,7 +1639,7 @@ function processSingleIncomingEmailIntoDb(params: {
           ? "Online Assessment"
           : category === "interview"
             ? "Interview Scheduled"
-            : "HR Screening Reply";
+            : "";
 
     if (!matchApp.hr_replied || nextStatus !== matchApp.status || meeting.link) {
       db.prepare(
@@ -1555,6 +2028,9 @@ export async function syncGmailRepliesForStudent(
   const profile = getStudentProfileById(studentId, true);
   const db = getDb();
 
+  // Always self-heal any previously synced false-positive non-HR rows first
+  cleanupFalsePositiveGmailData(studentId);
+
   // 0. Check Google OAuth 2.0 REST API Priority Path
   let hasGoogleOAuth = false;
   try {
@@ -1766,6 +2242,11 @@ export async function syncGmailRepliesForStudent(
 
         // Helper to score relevance from envelope in Pass 1
         const scoreEnvelope = (fromAddr: string, fromName: string, subject: string): number => {
+          // Immediately reject non-HR noise (payments, receipts, EdTech bootcamps, job-board digests)
+          if (isExcludedEmailEnvelope(fromAddr, fromName, subject).excluded) {
+            return 0;
+          }
+
           let score = 0;
           const fromLower = fromAddr.toLowerCase();
           const fromDomain = extractDomain(fromLower);
@@ -1780,15 +2261,15 @@ export async function syncGmailRepliesForStudent(
               score += 100;
               break;
             }
-            if (appDomain && fromDomain === appDomain) {
+            if (appDomain && !GENERIC_DOMAINS.has(appDomain) && fromDomain === appDomain) {
               score += 80;
               break;
             }
-            if (app.brandRoot && fullHaystack.includes(app.brandRoot)) {
+            if (app.brandRoot && app.brandRoot.length >= 3 && fullHaystack.includes(app.brandRoot)) {
               score += 60;
               break;
             }
-            if (app.compactBrand && fullHaystack.includes(app.compactBrand)) {
+            if (app.compactBrand && app.compactBrand.length >= 4 && fullHaystack.includes(app.compactBrand)) {
               score += 50;
               break;
             }
@@ -1799,19 +2280,24 @@ export async function syncGmailRepliesForStudent(
               score += 70;
               break;
             }
-            if (hr.domain && fromDomain === hr.domain) {
+            if (hr.domain && !GENERIC_DOMAINS.has(hr.domain) && fromDomain === hr.domain) {
               score += 50;
               break;
             }
           }
 
-          if (JOB_PORTAL_DOMAINS.includes(fromDomain)) {
-            score += 40;
+          if (domainMatchesList(fromDomain, ATS_DOMAINS) || domainMatchesList(fromDomain, ASSESSMENT_DOMAINS)) {
+            score += 45;
+          } else if (
+            domainMatchesList(fromDomain, JOB_BOARD_DOMAINS) &&
+            /\b(interview|offer|shortlist|assessment|recruiter|replied|message|selected|hiring)\b/i.test(subjLower)
+          ) {
+            score += 25;
           }
 
           if (/\b(interview|offer letter|selected|shortlist|hiring manager)\b/i.test(fullHaystack)) {
             score += 50;
-          } else if (/\b(assessment|coding challenge|test link|hackerrank|codesignal)\b/i.test(fullHaystack)) {
+          } else if (/\b(assessment|coding challenge|test link|hackerrank|codesignal|codility)\b/i.test(fullHaystack)) {
             score += 40;
           } else if (/\b(application|applied|careers|recruiter|talent|hr round)\b/i.test(fullHaystack)) {
             score += 30;

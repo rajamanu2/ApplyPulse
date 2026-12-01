@@ -9,6 +9,7 @@ import {
   generateAiHrReplyDraft,
 } from "@/lib/inbox-copilot";
 import {
+  cleanupFalsePositiveGmailData,
   extractDetectedSchedule,
   extractMeetingLink,
   getStudentGmailSyncTelemetry,
@@ -66,6 +67,24 @@ export async function GET() {
   const db = getDb();
 
   if (user.role === "admin") {
+    // Self-heal any previously synced false-positive non-HR messages across students
+    try {
+      const studentIdRows = db
+        .prepare(
+          `SELECT DISTINCT student_id FROM gmail_messages
+           WHERE source_type IN ('gmail_imap', 'gmail_oauth', 'gmail_web_sync')
+             AND message_id NOT LIKE 'sim-gmail-%'`
+        )
+        .all() as Array<{ student_id?: number }>;
+      for (const sRow of studentIdRows) {
+        if (sRow.student_id) {
+          cleanupFalsePositiveGmailData(Number(sRow.student_id));
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+
     const rows = db
       .prepare(
         `SELECT gm.*, u.full_name as student_name, u.center as student_center,
@@ -107,8 +126,12 @@ export async function GET() {
   }
 
   const profile = getStudentProfileById(user.id, true);
+  const cleanup = cleanupFalsePositiveGmailData(user.id);
   const messages = listStudentInboxMessages(user.id);
   const telemetry = getStudentGmailSyncTelemetry(user.id);
+  if (cleanup.changed) {
+    await saveServerlessStateOverlay(user.id);
+  }
 
   const counts = {
     total: messages.length,
