@@ -1,6 +1,5 @@
 import { ImageResponse } from "next/og";
 
-export const runtime = "edge";
 export const alt = "ApplyPulse — Auto Apply for Jobs with AI Across 125+ Portals";
 export const size = {
   width: 1200,
