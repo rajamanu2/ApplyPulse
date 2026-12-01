@@ -2341,15 +2341,27 @@ export async function runAutoApplyWorkflow(
         }
 
         // Also send real emails for matched job-board listings that expose a valid HR email
+        // (or match a known HR contact email for the same company)
+        const hrByCompanyLower = new Map<string, string>();
+        for (const c of allHrContacts) {
+          if (c.primary_email && /@/.test(c.primary_email)) {
+            const key = c.company.toLowerCase().replace(/[^a-z0-9]/g, "");
+            if (key.length >= 3 && !hrByCompanyLower.has(key)) {
+              hrByCompanyLower.set(key, c.primary_email.trim());
+            }
+          }
+        }
         const remainingJobEmailBudget = Math.max(0, MAX_SMTP_BATCH - smtpBatch.length);
-        if (!isHrOnlyFilter && remainingJobEmailBudget > 0 && allJobs.length > 0) {
+        if (!isHrOnlyFilter && remainingJobEmailBudget > 0 && allJobs.length > 0 && !hrQuotaReached) {
           const emailJobs = allJobs
-            .filter(
-              (j) =>
-                !existingAppliedJobIds.has(j.id) &&
-                j.hr_email &&
-                /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(j.hr_email.trim())
-            )
+            .map((j) => {
+              const directEmail =
+                j.hr_email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(j.hr_email.trim())
+                  ? j.hr_email.trim()
+                  : hrByCompanyLower.get(j.company.toLowerCase().replace(/[^a-z0-9]/g, "")) || "";
+              return { ...j, resolvedEmail: directEmail };
+            })
+            .filter((j) => !existingAppliedJobIds.has(j.id) && Boolean(j.resolvedEmail))
             .map((job) => ({ job, ...scoreJobForStudent(job, profile) }))
             .sort((a, b) => b.score - a.score)
             .slice(0, remainingJobEmailBudget);
@@ -2366,7 +2378,7 @@ export async function runAutoApplyWorkflow(
               channel: "hr_email",
             });
             const mailRes = await sendHrEmail({
-              to: job.hr_email.trim(),
+              to: job.resolvedEmail,
               subject: generatedJob.subject,
               body: generatedJob.body,
               replyTo: profile.email,
@@ -2420,7 +2432,7 @@ export async function runAutoApplyWorkflow(
                 generatedJob.subject,
                 "applied",
                 job.apply_url,
-                job.hr_email.trim(),
+                job.resolvedEmail,
                 mailRes.info
               );
             }

@@ -1916,12 +1916,23 @@ export function StudentPortal({
           setQuotaUpgradeBanner(null);
         }
         const appliedNow =
-          typeof data.totalAppliedNow === "number"
-            ? data.totalAppliedNow
-            : typeof data.jobsMatched === "number"
-              ? data.jobsMatched + (Number(data.hrOutreachApplied ?? data.hrEmailsSent) || 0)
-              : targetTotal;
-        setSwarmCompletedCount(Math.max(appliedNow, 1));
+          typeof data.hrEmailsSent === "number"
+            ? data.hrEmailsSent
+            : typeof data.totalAppliedNow === "number"
+              ? data.totalAppliedNow
+              : 0;
+        if (appliedNow === 0) {
+          setSwarmActive(false);
+          notify(
+            data.quotaMessage ||
+              data.summary ||
+              "0 emails sent — switch to Passout Student · Full Access (free unlimited) or upgrade your Working Pro quota to send more real HR emails.",
+            "info"
+          );
+          await loadData();
+          return;
+        }
+        setSwarmCompletedCount(appliedNow);
         setSwarmSummary(data.summary);
         await loadData();
         void backupVaultToBrowser();
