@@ -1,0 +1,9 @@
+node_modules
+.next
+data
+node-runtime
+desktop-stage
+dist-desktop
+*.log
+.git
+tsconfig.tsbuildinfo

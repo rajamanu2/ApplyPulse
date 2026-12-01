@@ -1,0 +1,24 @@
+services:
+  applypulse:
+    build: .
+    container_name: applypulse-portal
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - DATA_DIR=/app/data
+      - AUTH_SECRET=${AUTH_SECRET:-change-this-to-a-long-random-secret}
+      - COOKIE_SECURE=${COOKIE_SECURE:-false}
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@apc.edu}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-ChangeMeStrongAdminPass123!}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - SMTP_FROM_NAME=${SMTP_FROM_NAME:-Placement Cell Portal}
+    volumes:
+      - applypulse_data:/app/data
+
+volumes:
+  applypulse_data:

@@ -1,0 +1,48 @@
+name: Build Windows (.exe) & macOS (.dmg) Desktop Apps
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            cmd: npm run desktop:win:installer
+          - os: macos-latest
+            cmd: npm run desktop:mac
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        working-directory: student-job-portal
+        run: npm install
+
+      - name: Build Next.js Standalone + Electron Installer
+        working-directory: student-job-portal
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: ${{ matrix.cmd }}
+
+      - name: Upload Desktop Artifacts (.exe / .dmg / .zip)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApplyPulse-Desktop-${{ matrix.os }}
+          path: |
+            student-job-portal/dist-desktop/*.exe
+            student-job-portal/dist-desktop/*.dmg
+            student-job-portal/dist-desktop/*.zip
