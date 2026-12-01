@@ -6986,8 +6986,8 @@ export function StudentPortal({
                                   </div>
                                 )}
                               </td>
-                              <td className="p-4">
-                                <span className="px-2.5 py-1 rounded-full bg-[#f5f5f7] text-[#1d1d1f] font-semibold">
+                              <td className="p-4 whitespace-nowrap">
+                                <span className="inline-flex items-center whitespace-nowrap px-2.5 py-1 rounded-full bg-[#f5f5f7] text-[#1d1d1f] font-semibold">
                                   {app.channel === "hr_email"
                                     ? "Direct HR Email"
                                     : getPlatformLabel(app.channel)}
