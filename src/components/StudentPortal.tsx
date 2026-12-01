@@ -382,6 +382,19 @@ export function StudentPortal({
   const [swarmSummary, setSwarmSummary] = useState("");
   const [swarmTargetCount, setSwarmTargetCount] = useState<number>(0);
   const [swarmCompletedCount, setSwarmCompletedCount] = useState<number | undefined>(undefined);
+  const [externalApplyQueue, setExternalApplyQueue] = useState<
+    Array<{
+      applicationId: number;
+      jobId: number;
+      company: string;
+      roleTitle: string;
+      applyUrl: string;
+      atsPlatform: string;
+      matchScore: number;
+      coverLetter: string;
+      matchedSkills: string[];
+    }>
+  >([]);
   const [appCounts, setAppCounts] = useState<{
     total: number;
     submitted: number;
@@ -1915,24 +1928,26 @@ export function StudentPortal({
         } else {
           setQuotaUpgradeBanner(null);
         }
-        const appliedNow =
-          typeof data.hrEmailsSent === "number"
-            ? data.hrEmailsSent
-            : typeof data.totalAppliedNow === "number"
-              ? data.totalAppliedNow
-              : 0;
-        if (appliedNow === 0) {
+        const emailsSentNow = typeof data.hrEmailsSent === "number" ? data.hrEmailsSent : 0;
+        const extQueue: typeof externalApplyQueue = Array.isArray(data.externalApplyQueue)
+          ? data.externalApplyQueue
+          : [];
+        if (extQueue.length > 0) {
+          setExternalApplyQueue(extQueue);
+        }
+        const totalActioned = emailsSentNow + extQueue.length;
+        if (totalActioned === 0) {
           setSwarmActive(false);
           notify(
             data.quotaMessage ||
               data.summary ||
-              "0 emails sent — switch to Passout Student · Full Access (free unlimited) or upgrade your Working Pro quota to send more real HR emails.",
+              "0 emails sent & 0 new external jobs queued — switch to Passout Student · Full Access (free unlimited) or upgrade your Working Pro quota.",
             "info"
           );
           await loadData();
           return;
         }
-        setSwarmCompletedCount(appliedNow);
+        setSwarmCompletedCount(totalActioned);
         setSwarmSummary(data.summary);
         await loadData();
         void backupVaultToBrowser();
@@ -1942,7 +1957,7 @@ export function StudentPortal({
           setSwarmActive(false);
           notify(
             data.summary,
-            data.quotaReached && appliedNow === 0 ? "info" : "success"
+            data.quotaReached && totalActioned === 0 ? "info" : "success"
           );
         }, remainingVisualMs);
       } else {
@@ -1974,6 +1989,54 @@ export function StudentPortal({
       notify("Auto-apply request failed", "error");
     } finally {
       setRunningAutopilot(false);
+    }
+  }
+
+  async function launchExternalSiteApply(item: {
+    applicationId: number;
+    jobId: number;
+    company: string;
+    roleTitle: string;
+    applyUrl: string;
+    atsPlatform: string;
+    coverLetter: string;
+  }) {
+    if (typeof window !== "undefined") {
+      if (item.coverLetter && navigator.clipboard) {
+        void navigator.clipboard.writeText(item.coverLetter).catch(() => null);
+      }
+      window.open(normalizeExternalUrl(item.applyUrl), "_blank", "noopener,noreferrer");
+    }
+    try {
+      if (item.applicationId > 0) {
+        await fetch("/api/applications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: item.applicationId, status: "applied" }),
+        });
+      } else if (item.jobId > 0) {
+        await fetch("/api/applications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jobId: item.jobId, status: "applied" }),
+        });
+      }
+      setExternalApplyQueue((prev) => prev.filter((q) => q.jobId !== item.jobId && q.applicationId !== item.applicationId));
+      notify(
+        `Opened ${item.company} (${item.atsPlatform}) & copied your JD-tailored cover letter to clipboard!`,
+        "success"
+      );
+      await loadData();
+      void backupVaultToBrowser();
+    } catch {
+      // keep queue item if network error
+    }
+  }
+
+  async function launchBatchExternalSites(count = 3) {
+    const batch = externalApplyQueue.slice(0, count);
+    for (const item of batch) {
+      await launchExternalSiteApply(item);
     }
   }
 
@@ -5966,6 +6029,68 @@ export function StudentPortal({
                 </div>
               </div>
 
+              {externalApplyQueue.length > 0 && (
+                <div className="bento-card rounded-3xl p-5 border border-indigo-200 bg-gradient-to-br from-indigo-50/80 via-white to-emerald-50/40 space-y-3 min-w-0 max-w-full">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
+                        <Sparkles className="w-3.5 h-3.5" /> External Website Agentic Apply Queue ({externalApplyQueue.length} Ready)
+                      </div>
+                      <p className="text-xs text-[#52525b] mt-0.5">
+                        These external sites don&apos;t publish an HR email — your JD-tailored cover letter &amp; autofill packet are prepared. Click to open the site and paste/autofill directly.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void launchBatchExternalSites(3)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full btn-indigo text-xs font-bold cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Launch Top {Math.min(3, externalApplyQueue.length)} Sites
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExternalApplyQueue([])}
+                        className="px-3 py-2 rounded-full bg-white border border-black/10 text-xs font-semibold text-[#52525b] hover:text-[#1d1d1f] cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                    {externalApplyQueue.slice(0, 6).map((item) => (
+                      <div
+                        key={item.jobId}
+                        className="rounded-2xl bg-white border border-black/10 p-3.5 flex flex-col justify-between gap-2.5"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#1d1d1f] truncate">
+                              {item.company}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold whitespace-nowrap">
+                              {item.atsPlatform} · {item.matchScore}%
+                            </span>
+                          </div>
+                          <div className="text-xs text-[#52525b] truncate mt-0.5">
+                            {item.roleTitle}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void launchExternalSiteApply(item)}
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#1d1d1f] hover:bg-black text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Open Site &amp; Copy Cover Letter
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Platform Ecosystem Category Bar + Inline Website Search + Website Filter Pills */}
               <div className="bento-card rounded-3xl p-4 space-y-3 min-w-0 max-w-full overflow-hidden">
                 {/* 1. Platform Ecosystem Category Bar + Inline Portal Search */}
@@ -7097,6 +7222,25 @@ export function StudentPortal({
                               </td>
                               <td className="p-4">
                                 <div className="flex flex-wrap items-center gap-1.5">
+                                  {app.status === "queued" && app.apply_url && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void launchExternalSiteApply({
+                                          applicationId: app.id,
+                                          jobId: 0,
+                                          company: app.company,
+                                          roleTitle: app.role_title,
+                                          applyUrl: app.apply_url,
+                                          atsPlatform: getPlatformLabel(app.channel),
+                                          coverLetter: app.cover_letter || "",
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#1d1d1f] hover:bg-black text-white font-semibold cursor-pointer"
+                                    >
+                                      <ExternalLink className="w-3 h-3" /> Open Site &amp; Apply
+                                    </button>
+                                  )}
                                   {linkedEmail && (
                                     <button
                                       type="button"

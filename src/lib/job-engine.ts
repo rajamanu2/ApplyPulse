@@ -1975,6 +1975,65 @@ export async function syncOpenJobsFromApis(): Promise<{
   };
 }
 
+export interface ExternalApplyQueueItem {
+  applicationId: number;
+  jobId: number;
+  company: string;
+  roleTitle: string;
+  applyUrl: string;
+  atsPlatform: string;
+  matchScore: number;
+  coverLetter: string;
+  matchedSkills: string[];
+}
+
+function detectExternalAtsPlatform(url: string): string {
+  const lower = (url || "").toLowerCase();
+  if (lower.includes("greenhouse.io")) return "Greenhouse";
+  if (lower.includes("lever.co")) return "Lever";
+  if (lower.includes("ashbyhq.com")) return "Ashby";
+  if (lower.includes("myworkday")) return "Workday";
+  if (lower.includes("smartrecruiters.com")) return "SmartRecruiters";
+  if (lower.includes("linkedin.com")) return "LinkedIn";
+  if (lower.includes("naukri.com")) return "Naukri";
+  if (lower.includes("indeed.")) return "Indeed";
+  if (lower.includes("wellfound.com") || lower.includes("angel.co")) return "Wellfound";
+  if (lower.includes("arbeitnow.com")) return "Arbeitnow";
+  if (lower.includes("remoteok.com")) return "RemoteOK";
+  if (lower.includes("remotive.com")) return "Remotive";
+  return "External Career Site";
+}
+
+async function probeExternalJobSiteForHrEmail(applyUrl: string): Promise<string> {
+  if (!applyUrl || !/^https?:\/\//i.test(applyUrl)) return "";
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1800);
+    const res = await fetch(applyUrl, {
+      method: "GET",
+      headers: { Accept: "text/html,application/xhtml+xml" },
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return "";
+    const html = (await res.text()).slice(0, 60000);
+    const mailtos = Array.from(
+      html.matchAll(/mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi)
+    ).map((m) => m[1].toLowerCase());
+    const valid = mailtos.find(
+      (e) =>
+        !/noreply|no-reply|donotreply|support@|privacy@|security@|legal@|example\.com|sentry\.io|wixpress/i.test(
+          e
+        ) &&
+        /(hr|career|jobs|talent|recruit|hiring|people|apply|hello|team)@/i.test(e)
+    );
+    return valid || "";
+  } catch {
+    return "";
+  }
+}
+
 export async function runAutoApplyWorkflow(
   triggeredBy: string,
   specificStudentId?: number,
@@ -1998,6 +2057,7 @@ export async function runAutoApplyWorkflow(
   quotaMessage: string;
   requiresGmailConnect?: boolean;
   subscription?: ReturnType<typeof getUserSubscription>;
+  externalApplyQueue?: ExternalApplyQueueItem[];
   summary: string;
 }> {
   const db = getDb();
@@ -2120,8 +2180,9 @@ export async function runAutoApplyWorkflow(
   let hrOutreachApplied = 0;
   let campusApplied = 0;
   let platformJobsApplied = 0;
-  const queueItemsAdded = 0;
+  let queueItemsAdded = 0;
   let smtpNote = "";
+  const externalApplyQueue: ExternalApplyQueueItem[] = [];
 
   let planId = isAdminRun ? "admin_cohort_unlimited" : "ultimate_2500";
   let quotaReached = false;
@@ -2456,6 +2517,146 @@ export async function runAutoApplyWorkflow(
         }
       }
     }
+
+    // External Website Agentic Apply Workflow:
+    // 1) Probe top matched external job URLs for direct HR mailto: addresses -> send real email if found
+    // 2) Otherwise prepare JD-aligned cover letter + 1-Click Autofill Queue items ready to launch on external sites
+    if (!isHrOnlyFilter && allJobs.length > 0 && specificStudentId) {
+      const unappliedExternalJobs = allJobs
+        .filter(
+          (j) =>
+            !existingAppliedJobIds.has(j.id) &&
+            !existingQueuedJobIds.has(j.id) &&
+            j.apply_url &&
+            /^https?:\/\//i.test(j.apply_url)
+        )
+        .map((job) => ({ job, ...scoreJobForStudent(job, profile) }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 12);
+
+      if (unappliedExternalJobs.length > 0) {
+        const jobQuota = checkQuotaForStudent(profile.user_id, "job", unappliedExternalJobs.length);
+        const allowedJobs = jobQuota.isUnlimited
+          ? unappliedExternalJobs
+          : unappliedExternalJobs.slice(0, Math.max(0, jobQuota.allowedCount));
+
+        if (!jobQuota.isUnlimited && allowedJobs.length === 0) {
+          quotaReached = true;
+          if (!suggestedUpgrade) suggestedUpgrade = jobQuota.suggestedUpgrade || "pro_1500";
+          if (!quotaMessage) quotaMessage = jobQuota.upgradeMessage;
+        }
+
+        const resumeAttachmentExt = resolveCandidateResumeAttachment(
+          profile.user_id,
+          profile,
+          profile
+        );
+        const canEmailExt = Boolean(
+          (profile.smtp_verified && profile.smtp_user && profile.smtp_pass) ||
+            profile.google_gmail_connected
+        );
+
+        // Probe top 6 external sites in parallel for direct recruiting mailto: links (1.8s cap)
+        const probeResults = await Promise.all(
+          allowedJobs.slice(0, 6).map((item) => probeExternalJobSiteForHrEmail(item.job.apply_url))
+        );
+
+        for (let idx = 0; idx < allowedJobs.length; idx++) {
+          const { job, score, matchedSkills } = allowedJobs[idx];
+          const discoveredEmail = idx < probeResults.length ? probeResults[idx] : "";
+          const atsPlatform = detectExternalAtsPlatform(job.apply_url);
+          const generatedExt = generateTailoredCoverLetter(profile, {
+            company: job.company,
+            roleTitle: job.title,
+            jobDescription: job.description,
+            jobTags: job.tags,
+            location: job.location,
+            channel: atsPlatform,
+          });
+          const extSkills =
+            generatedExt.relevantTech.length > 0 ? generatedExt.relevantTech : matchedSkills;
+          const extSkillsJson = JSON.stringify(extSkills);
+
+          // If the external job page exposed a real recruiting email and HR quota allows, email directly
+          if (discoveredEmail && canEmailExt && !hrQuotaReached) {
+            const mailRes = await sendHrEmail({
+              to: discoveredEmail,
+              subject: generatedExt.subject,
+              body: generatedExt.body,
+              replyTo: profile.email,
+              studentName: resolvedName,
+              resumePath: profile.resume_path,
+              resumeFilename: resumeAttachmentExt.filename || profile.resume_filename,
+              resumeBuffer: resumeAttachmentExt.bytes,
+              resumeContentType: resumeAttachmentExt.contentType,
+              studentSmtp:
+                profile.smtp_verified && profile.smtp_user && profile.smtp_pass
+                  ? {
+                      host: profile.smtp_host,
+                      port: profile.smtp_port,
+                      user: profile.smtp_user,
+                      pass: profile.smtp_pass,
+                    }
+                  : undefined,
+              googleOAuthUserId: profile.google_gmail_connected ? profile.user_id : undefined,
+            });
+            if (mailRes.success) {
+              insertApp.run(
+                profile.user_id,
+                job.id,
+                null,
+                job.company,
+                job.title,
+                "hr_email",
+                score,
+                extSkillsJson,
+                generatedExt.body,
+                generatedExt.subject,
+                "applied",
+                job.apply_url,
+                discoveredEmail,
+                mailRes.info
+              );
+              hrEmailsSent++;
+              platformJobsApplied++;
+              jobsMatched++;
+              continue;
+            }
+          }
+
+          // Otherwise queue for 1-Click External Site Autofill Launch
+          const qRes = insertApp.run(
+            profile.user_id,
+            job.id,
+            null,
+            job.company,
+            job.title,
+            job.source || "external_ats",
+            score,
+            extSkillsJson,
+            generatedExt.body,
+            generatedExt.subject,
+            "queued",
+            job.apply_url,
+            "",
+            `Ready for 1-Click External Site Apply (${atsPlatform}) — tailored JD cover letter prepared`
+          );
+          queueItemsAdded++;
+          jobsMatched++;
+          externalApplyQueue.push({
+            applicationId: Number(qRes.lastInsertRowid),
+            jobId: job.id,
+            company: job.company,
+            roleTitle: job.title,
+            applyUrl: job.apply_url,
+            atsPlatform,
+            matchScore: score,
+            coverLetter: generatedExt.body,
+            matchedSkills: extSkills,
+          });
+        }
+      }
+    }
   }
 
   const totalAppliedNow = campusApplied + platformJobsApplied + hrOutreachApplied;
@@ -2511,14 +2712,18 @@ export async function runAutoApplyWorkflow(
   }
 
   const summary =
-    quotaReached && totalAppliedNow === 0
+    quotaReached && totalAppliedNow === 0 && queueItemsAdded === 0
       ? quotaMessage ||
         "Monthly plan quota reached — upgrade to Pro (₹1,500/mo) or Ultimate (₹2,500/mo) for Unlimited Auto-Apply!"
-      : totalAppliedNow > 0
-        ? `Sent ${totalAppliedNow} real HR outreach application(s) via your connected Gmail (${hrEmailsSent} live emails delivered) — ${totalTrackedForStudent} total verified applications tracked!${
+      : totalAppliedNow > 0 || queueItemsAdded > 0
+        ? `Sent ${hrEmailsSent} real HR email(s) with resume attached${
+            queueItemsAdded > 0
+              ? ` & prepared ${queueItemsAdded} external site application(s) in 1-Click Queue`
+              : ""
+          } — ${totalTrackedForStudent} total submitted tracked!${
             quotaReached && quotaMessage ? ` (${quotaMessage})` : ""
           }`
-        : `All available HR contacts have been contacted for your profile (${totalTrackedForStudent} total verified applications tracked)!${
+        : `All available HR contacts & external jobs have been processed (${totalTrackedForStudent} total submitted tracked)!${
             smtpNote ? ` (${smtpNote})` : ""
           }`;
 
@@ -2565,6 +2770,7 @@ export async function runAutoApplyWorkflow(
     suggestedUpgrade,
     quotaMessage,
     subscription: subscriptionSnapshot,
+    externalApplyQueue,
     summary,
   };
 }
