@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { cookies } from "next/headers";
 import { getDb } from "./db";
+import { isCorruptedFieldValue } from "./resume-parser";
 
 export const OVERLAY_COOKIE_NAME = "apc_state_overlay";
 export const AUTH_SIGNING_SECRET =
@@ -45,6 +46,10 @@ export interface CompactProfileDelta {
   naukri_url?: string;
   naukri_connected?: number;
   phone?: string;
+  full_name?: string;
+  college_branch?: string;
+  graduation_year?: string;
+  center?: string;
   linkedin_synced_at?: string;
   linkedin_profile_json?: string;
   google_refresh_token?: string;
@@ -180,12 +185,79 @@ export function decodeOverlayPayload(token: string): ServerlessOverlayPayload | 
   }
 }
 
+function compactLinkedInProfileJson(raw: unknown, maxChars: number): string {
+  if (maxChars <= 0 || typeof raw !== "string" || !raw.trim() || raw.trim() === "{}") {
+    return "{}";
+  }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "{}";
+    const full = JSON.stringify(parsed);
+    if (full.length <= maxChars) return full;
+
+    // Build a strictly valid compact JSON subset so we NEVER truncate mid-JSON
+    const compact: Record<string, unknown> = {
+      synced: Boolean(parsed.synced),
+      handle: String(parsed.handle || ""),
+      publicUrl: String(parsed.publicUrl || ""),
+      fullName: String(parsed.fullName || ""),
+      headline: String(parsed.headline || "").slice(0, 160),
+      totalExperience: String(parsed.totalExperience || ""),
+      location: String(parsed.location || "").slice(0, 80),
+      about: String(parsed.about || "").slice(0, 200),
+      openToWork: Boolean(parsed.openToWork ?? true),
+      openToRoles: Array.isArray(parsed.openToRoles) ? parsed.openToRoles.slice(0, 4) : [],
+      topSkills: Array.isArray(parsed.topSkills) ? parsed.topSkills.slice(0, 18) : [],
+      experience: Array.isArray(parsed.experience) ? parsed.experience.slice(0, 2) : [],
+      education: Array.isArray(parsed.education) ? parsed.education.slice(0, 2) : [],
+      certifications: Array.isArray(parsed.certifications) ? parsed.certifications.slice(0, 3) : [],
+      trailheadOrPortfolioUrl: String(parsed.trailheadOrPortfolioUrl || ""),
+      syncMethod: String(parsed.syncMethod || ""),
+      syncedAt: String(parsed.syncedAt || ""),
+    };
+    const serialized = JSON.stringify(compact);
+    if (serialized.length <= maxChars) return serialized;
+
+    // Minimal valid JSON fallback (no experience/about prose)
+    const minimal = JSON.stringify({
+      synced: compact.synced,
+      handle: compact.handle,
+      publicUrl: compact.publicUrl,
+      fullName: compact.fullName,
+      headline: compact.headline,
+      totalExperience: compact.totalExperience,
+      location: compact.location,
+      openToWork: compact.openToWork,
+      openToRoles: compact.openToRoles,
+      topSkills: compact.topSkills,
+      syncedAt: compact.syncedAt,
+    });
+    return minimal.length <= maxChars ? minimal : "{}";
+  } catch {
+    return "{}";
+  }
+}
+
+function isValidJsonObjectString(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  const t = raw.trim();
+  if (!t || t === "{}") return false;
+  try {
+    const parsed = JSON.parse(t);
+    return Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed));
+  } catch {
+    return false;
+  }
+}
+
 export async function saveServerlessStateOverlay(userId: number): Promise<void> {
   try {
     const db = getDb();
     const userRow = db
       .prepare(
-        "SELECT email, linkedin_url, linkedin_connected, naukri_url, naukri_connected, phone FROM users WHERE id = ? LIMIT 1"
+        `SELECT email, full_name, college_branch, graduation_year, center,
+                linkedin_url, linkedin_connected, naukri_url, naukri_connected, phone
+         FROM users WHERE id = ? LIMIT 1`
       )
       .get(userId) as Record<string, unknown> | undefined;
 
@@ -324,9 +396,17 @@ export async function saveServerlessStateOverlay(userId: number): Promise<void> 
             naukri_url: String(userRow?.naukri_url || ""),
             naukri_connected: Number(Boolean(userRow?.naukri_connected)),
             phone: String(userRow?.phone || ""),
+            full_name: String(userRow?.full_name || ""),
+            college_branch: isCorruptedFieldValue(String(userRow?.college_branch || ""))
+              ? ""
+              : String(userRow?.college_branch || ""),
+            graduation_year: String(userRow?.graduation_year || ""),
+            center: String(userRow?.center || ""),
             linkedin_synced_at: String(pRow.linkedin_synced_at || ""),
-            linkedin_profile_json:
-              resumeLimit >= 400 ? String(pRow.linkedin_profile_json || "{}").slice(0, 1200) : "{}",
+            linkedin_profile_json: compactLinkedInProfileJson(
+              pRow.linkedin_profile_json,
+              resumeLimit >= 400 ? 1100 : 0
+            ),
             google_refresh_token: String(pRow.google_refresh_token || ""),
             google_gmail_connected: Number(pRow.google_gmail_connected || 0),
           }
@@ -505,6 +585,9 @@ export function applyServerlessStateOverlay(
     // 1. Upsert student_profiles delta
     if (payload.profile) {
       const p = payload.profile;
+      const safeLinkedInProfileJson = isValidJsonObjectString(p.linkedin_profile_json)
+        ? String(p.linkedin_profile_json)
+        : "{}";
       db.prepare("INSERT OR IGNORE INTO student_profiles (user_id) VALUES (?)").run(userId);
       db.prepare(
         `UPDATE student_profiles
@@ -584,23 +667,38 @@ export function applyServerlessStateOverlay(
         p.plan_tier,
         p.linkedin_synced_at || "",
         p.linkedin_synced_at || "",
-        p.linkedin_profile_json || "{}",
-        p.linkedin_profile_json || "{}",
-        p.linkedin_profile_json || "{}",
+        safeLinkedInProfileJson,
+        safeLinkedInProfileJson,
+        safeLinkedInProfileJson,
         p.google_refresh_token || "",
         p.google_refresh_token || "",
         p.google_gmail_connected || 0,
         userId
       );
 
-      if (p.linkedin_url || p.naukri_url || p.phone) {
+      const safeOverlayBranch =
+        p.college_branch && !isCorruptedFieldValue(p.college_branch) ? p.college_branch : "";
+
+      if (
+        p.linkedin_url ||
+        p.naukri_url ||
+        p.phone ||
+        p.full_name ||
+        safeOverlayBranch ||
+        p.graduation_year ||
+        p.center
+      ) {
         db.prepare(
           `UPDATE users
            SET linkedin_url = CASE WHEN ? != '' THEN ? ELSE linkedin_url END,
                linkedin_connected = MAX(linkedin_connected, ?),
                naukri_url = CASE WHEN ? != '' THEN ? ELSE naukri_url END,
                naukri_connected = MAX(naukri_connected, ?),
-               phone = CASE WHEN ? != '' THEN ? ELSE phone END
+               phone = CASE WHEN ? != '' THEN ? ELSE phone END,
+               full_name = CASE WHEN ? != '' THEN ? ELSE full_name END,
+               college_branch = CASE WHEN ? != '' THEN ? ELSE college_branch END,
+               graduation_year = CASE WHEN ? != '' THEN ? ELSE graduation_year END,
+               center = CASE WHEN ? != '' THEN ? ELSE center END
            WHERE id = ?`
         ).run(
           p.linkedin_url || "",
@@ -611,6 +709,14 @@ export function applyServerlessStateOverlay(
           p.naukri_connected || 0,
           p.phone || "",
           p.phone || "",
+          p.full_name || "",
+          p.full_name || "",
+          safeOverlayBranch,
+          safeOverlayBranch,
+          p.graduation_year || "",
+          p.graduation_year || "",
+          p.center || "",
+          p.center || "",
           userId
         );
       }

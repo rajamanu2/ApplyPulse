@@ -3,7 +3,12 @@ import { getCurrentUser, setSessionCookie } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { getStudentProfileById, safeJsonArray } from "@/lib/job-engine";
 import { encryptSecret } from "@/lib/crypto";
-import { sanitizeLinkedInUrl, syncLinkedInProfileForStudent } from "@/lib/linkedin-profile";
+import {
+  sanitizeLinkedInUrl,
+  syncLinkedInProfileForStudent,
+  syncStoredLinkedInProfileWithEdits,
+} from "@/lib/linkedin-profile";
+import { isCorruptedFieldValue, normalizeAndDedupeSkills } from "@/lib/resume-parser";
 import { generateTailoredCoverLetter } from "@/lib/cover-letter-engine";
 import { publishRealtimeEvent, type RealtimeEventType } from "@/lib/realtime-bus";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
@@ -160,8 +165,20 @@ export async function PATCH(request: Request) {
     const db = getDb();
     ensureDualPersonaColumns(db);
 
+    const prevUserRow = db
+      .prepare("SELECT linkedin_url FROM users WHERE id = ? LIMIT 1")
+      .get(user.id) as { linkedin_url?: string } | undefined;
+    const prevLinkedInUrl = sanitizeLinkedInUrl(String(prevUserRow?.linkedin_url || "")).publicUrl;
+
     const cleanedLinkedIn =
       body.linkedin_url !== undefined ? sanitizeLinkedInUrl(body.linkedin_url).publicUrl : null;
+
+    const sanitizedCollegeBranch =
+      body.college_branch !== undefined
+        ? isCorruptedFieldValue(body.college_branch)
+          ? ""
+          : body.college_branch.trim()
+        : null;
 
     db.prepare(
       `UPDATE users
@@ -178,7 +195,7 @@ export async function PATCH(request: Request) {
     ).run(
       body.full_name ?? null,
       body.phone ?? null,
-      body.college_branch ?? null,
+      sanitizedCollegeBranch,
       body.graduation_year ?? null,
       body.center ?? null,
       cleanedLinkedIn,
@@ -239,7 +256,7 @@ export async function PATCH(request: Request) {
          WHERE user_id = ?`
       ).run(
         body.headline ?? null,
-        Array.isArray(body.skills) ? JSON.stringify(body.skills) : null,
+        Array.isArray(body.skills) ? JSON.stringify(normalizeAndDedupeSkills(body.skills)) : null,
         Array.isArray(body.target_roles) ? JSON.stringify(body.target_roles) : null,
         Array.isArray(body.preferred_locations) ? JSON.stringify(body.preferred_locations) : null,
         body.experience_level ?? null,
@@ -276,8 +293,12 @@ export async function PATCH(request: Request) {
       );
     }
 
-    if (user.role === "student" && body.linkedin_url !== undefined) {
-      await syncLinkedInProfileForStudent(user.id, { linkedinUrl: cleanedLinkedIn || undefined });
+    if (user.role === "student") {
+      if (cleanedLinkedIn && cleanedLinkedIn !== prevLinkedInUrl) {
+        await syncLinkedInProfileForStudent(user.id, { linkedinUrl: cleanedLinkedIn });
+      }
+      // Always keep linkedin_profile_json synchronized with manual profile & persona edits
+      syncStoredLinkedInProfileWithEdits(user.id);
     }
 
     if (normalizedTrack) {

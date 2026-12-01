@@ -1,6 +1,13 @@
 import { getDb } from "@/lib/db";
 import { getStudentProfileById, safeJsonArray, StudentProfileData } from "@/lib/job-engine";
-import { doesResumeMatchStudentIdentity } from "@/lib/cover-letter-engine";
+import {
+  extractSkillsFromText,
+  extractStructuredFieldsFromResume,
+  inferRolesFromSkills,
+  isCorruptedResumeText,
+  normalizeAndDedupeSkills,
+  type ExtractedResumeFields,
+} from "@/lib/resume-parser";
 
 export type AtsGrade =
   | "A+ ATS Ready"
@@ -144,9 +151,10 @@ const KEYWORD_TAXONOMY: KeywordDefinition[] = [
     canonical: "Flows",
     aliases: ["flows", "salesforce flows", "record-triggered flows", "screen flows"],
     patterns: [
-      /\bflows?\b/i,
+      /salesforce\s*flows?/i,
       /record[- ]triggered\s*flows?/i,
       /screen\s*flows?/i,
+      /autolaunched\s*flows?/i,
       /process\s*builder/i,
     ],
     domain: "salesforce",
@@ -192,13 +200,13 @@ const KEYWORD_TAXONOMY: KeywordDefinition[] = [
   {
     canonical: "JavaScript",
     aliases: ["javascript", "js", "es6"],
-    patterns: [/\bjavascript\b/i, /\bes6\+?\b/i, /\bjs\b/i],
+    patterns: [/\bjavascript\b/i, /\bes6\+?\b/i, /(?<![A-Za-z0-9.@/])JS(?![A-Za-z0-9+#])/],
     domain: "web",
   },
   {
     canonical: "TypeScript",
     aliases: ["typescript", "ts"],
-    patterns: [/\btypescript\b/i, /\bts\b/i],
+    patterns: [/\btypescript\b/i],
     domain: "web",
   },
   {
@@ -284,14 +292,50 @@ const KEYWORD_TAXONOMY: KeywordDefinition[] = [
   {
     canonical: "C#",
     aliases: ["c#", ".net", "asp.net"],
-    patterns: [/\bc#\b/i, /\.net\b/i],
+    patterns: [/(?<![A-Za-z0-9])c#(?![A-Za-z0-9+#])/i, /(?<![A-Za-z0-9])\.net\b/i],
     domain: "backend",
   },
   {
     canonical: "C++",
     aliases: ["c++"],
-    patterns: [/c\+\+/i],
+    patterns: [/(?<![A-Za-z0-9])c\+\+(?![A-Za-z0-9+#])/i],
     domain: "backend",
+  },
+  {
+    canonical: "Microservices",
+    aliases: ["microservices", "microservice"],
+    patterns: [/\bmicroservices?\b/i],
+    domain: "backend",
+  },
+  {
+    canonical: "System Design",
+    aliases: ["system design", "distributed systems"],
+    patterns: [/system\s*design/i, /distributed\s*systems?/i],
+    domain: "backend",
+  },
+  {
+    canonical: "Redis",
+    aliases: ["redis"],
+    patterns: [/\bredis\b/i],
+    domain: "data",
+  },
+  {
+    canonical: "Kafka",
+    aliases: ["kafka", "apache kafka"],
+    patterns: [/\bkafka\b/i],
+    domain: "data",
+  },
+  {
+    canonical: "Linux",
+    aliases: ["linux", "unix"],
+    patterns: [/\blinux\b/i, /\bunix\b/i],
+    domain: "cloud",
+  },
+  {
+    canonical: "Terraform",
+    aliases: ["terraform"],
+    patterns: [/\bterraform\b/i],
+    domain: "cloud",
   },
 
   // Databases, Cloud & DevOps
@@ -506,6 +550,22 @@ const ROLE_BENCHMARKS: { match: RegExp; benchmark: RoleBenchmark }[] = [
       roleLabel: "Python Backend / AI Engineer",
       critical: ["Python", "SQL", "REST API", "FastAPI", "PostgreSQL", "Docker", "Git"],
       bonus: ["AWS", "Machine Learning", "Data Analysis", "Agile / Scrum"],
+    },
+  },
+  {
+    match: /java\s*(?:backend|developer|engineer)|spring\s*boot|j2ee/i,
+    benchmark: {
+      roleLabel: "Java Backend Engineer",
+      critical: ["Java", "Spring Boot", "SQL", "REST API", "Microservices", "Git", "Docker"],
+      bonus: ["AWS", "PostgreSQL", "Kubernetes", "DevOps", "Testing / QA", "Agile / Scrum"],
+    },
+  },
+  {
+    match: /\bqa\b|quality\s*assurance|test\s*engineer|sdet|selenium|playwright|automation\s*test/i,
+    benchmark: {
+      roleLabel: "QA Automation Engineer",
+      critical: ["Testing / QA", "SQL", "REST API", "Git", "Agile / Scrum", "Java"],
+      bonus: ["Python", "JavaScript", "DevOps", "Docker"],
     },
   },
   {
@@ -777,14 +837,15 @@ function countQuantifiedSignals(text: string): number {
 
   const percentHits = sanitized.match(/\b\d+(?:\.\d+)?\s*%/g) || [];
   const scaleHits =
-    sanitized.match(/\b\d+\+|\b\d+(?:\.\d+)?x\b|\b\d{2,}(?:,\d{3})*\+?\s*(?:users?|records?|clients?|badges?|apps?|tickets?|orders?|endpoints?|modules?|hours?|hrs?)\b/gi) ||
-    [];
-  const expHits = sanitized.match(/\b\d+\+?\s*(?:years?|yrs?)\b/gi) || [];
+    sanitized.match(
+      /\b\d+\+|\b\d+(?:\.\d+)?[kKmM]\+?\b|\b\d+(?:\.\d+)?x\b|\b\d{2,}(?:,\d{3})*\+?\s*(?:users?|records?|clients?|customers?|badges?|apps?|tickets?|orders?|endpoints?|modules?|hours?|hrs?|ms|sec|seconds?|days?|weeks?|projects?|pipelines?|requests?|deployments?|team\s*members?)\b/gi
+    ) || [];
+  const expHits = sanitized.match(/\b\d+(?:\.\d+)?\+?\s*(?:years?|yrs?)\b/gi) || [];
   const currencyHits =
-    sanitized.match(/(?:\$|₹)\s*\d+|\b\d+(?:\.\d+)?\s*(?:lpa|cr|million|k\b)/gi) || [];
+    sanitized.match(/(?:\$|₹)\s*\d+|\b\d+(?:\.\d+)?\s*(?:lpa|cr|million|billion|k\b)/gi) || [];
   const scopePhrases =
     sanitized.match(
-      /\b(?:end-to-end|multi-stage|large-scale|governor-limit-safe|enterprise|zero-downtime|production-ready|ci\/cd)\b/gi
+      /\b(?:end-to-end|multi-stage|large-scale|governor-limit-safe|enterprise|zero-downtime|production-ready|ci\/cd|high-availability|fault-tolerant)\b/gi
     ) || [];
 
   return (
@@ -1355,6 +1416,789 @@ export function computeQuickStudentAtsScore(input: QuickStudentAtsInput): number
   return clamp(score, 10, 99);
 }
 
+export interface ResumeAtsOptions {
+  targetRole?: string;
+  targetCompany?: string;
+  jobDescription?: string;
+  jdTags?: string[];
+  hasExplicitJd?: boolean;
+}
+
+export interface ResumeAtsAnalysis {
+  overallScore: number;
+  grade: AtsGrade;
+  passProbabilityPct: number;
+  wordCount: number;
+  candidateTrack: "student_passout" | "working_professional";
+  pillars: AtsPillarScores;
+  targetRole: string;
+  targetCompany: string;
+  extractedSkills: string[];
+  matchedKeywords: string[];
+  missingCriticalKeywords: string[];
+  missingBonusKeywords: string[];
+  formatChecks: AtsFormatCheck[];
+  quickFixes: string[];
+  metricSignals: number;
+  criticalCoverage: number;
+  structured: ExtractedResumeFields;
+  inferredRoles: string[];
+}
+
+interface ParsedResumeSnapshot {
+  resumeText: string;
+  wordCount: number;
+  structured: ExtractedResumeFields;
+  extractedSkills: string[];
+  inferredRoles: string[];
+  ownsKeyword: (kw: string) => boolean;
+  hasEmail: boolean;
+  hasPhone: boolean;
+  hasProfileLink: boolean;
+  hasSummaryOrHeadline: boolean;
+  hasExperienceOrProjects: boolean;
+  hasEducation: boolean;
+  hasEducationYear: boolean;
+  hasSkillsSection: boolean;
+  hasCertifications: boolean;
+  hasCleanFormat: boolean;
+  metricSignals: number;
+  matchedVerbsCount: number;
+  weakHits: number;
+  candidateYears: number;
+  candidateIsSenior: boolean;
+  candidateTrack: "student_passout" | "working_professional";
+}
+
+function parseResumeSnapshot(rawResumeText: string): ParsedResumeSnapshot {
+  const resumeText = (rawResumeText || "").replace(/\r\n/g, "\n").trim();
+  const wordCount = resumeText ? resumeText.split(/\s+/).filter(Boolean).length : 0;
+  const structured = extractStructuredFieldsFromResume(resumeText);
+  const extractedSkills = normalizeAndDedupeSkills([
+    ...extractSkillsFromText(resumeText),
+    ...extractCanonicalKeywordsFromText(resumeText),
+  ]);
+  const inferredRoles = inferRolesFromSkills(
+    extractedSkills,
+    structured.headline || structured.currentDesignation
+  );
+  const ownsKeyword = buildStudentOwnedSkillChecker(extractedSkills, resumeText);
+
+  const hasEmail =
+    Boolean(structured.email && structured.email.trim()) ||
+    /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(resumeText);
+  const hasPhone =
+    Boolean(structured.phone && structured.phone.trim()) ||
+    /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)?\d{3}[\s.-]?\d{4}\b/.test(resumeText);
+  const hasProfileLink =
+    Boolean(
+      structured.linkedinUrl?.trim() ||
+        structured.githubUrl?.trim() ||
+        structured.trailheadUrl?.trim()
+    ) || /(?:linkedin\.com\/in\/|github\.com\/|trailblazer|salesforce\.com\/trailblazer)/i.test(resumeText);
+
+  const hasSummaryOrHeadline =
+    Boolean(structured.headline && structured.headline.trim().length >= 12) ||
+    /\b(?:summary|professional\s+summary|profile\s+summary|career\s+objective|objective|about\s+me)\b/i.test(
+      resumeText
+    );
+  const hasExperienceOrProjects =
+    Boolean(
+      structured.currentCompany?.trim() ||
+        structured.currentDesignation?.trim() ||
+        structured.projects.length > 0
+    ) ||
+    /\b(?:experience|work\s+history|employment|professional\s+experience|internships?|projects?|key\s+projects?)\b/i.test(
+      resumeText
+    );
+  const hasEducation =
+    Boolean(structured.education && structured.education.trim().length >= 3) ||
+    /\b(?:education|academic\s+background|qualification|b\.?\s*tech|b\.?\s*e\.?\b|m\.?\s*tech|bachelor(?:'s)?|master(?:'s)?|m\.?\s*c\.?\s*a\.?|m\.?\s*b\.?\s*a\.?|b\.?\s*sc|m\.?\s*sc|b\.?\s*com|b\.?\s*c\.?\s*a\.?|diploma|university|institute\s+of\s+technology|cgpa|gpa)\b/i.test(
+      resumeText
+    );
+  const hasEducationYear = /\b(?:199\d|20[0-3]\d)\b/.test(resumeText);
+  const hasSkillsSection =
+    /\b(?:skills|technical\s+skills|core\s+competencies|technologies|tech\s+stack|tools\s*(?:&|and)\s*technologies)\b/i.test(
+      resumeText
+    );
+  const hasCertifications =
+    /\b(?:certifications?|certified|licenses?\s*(?:&|and)\s*certifications?|trailhead|aws\s+certified|salesforce\s+certified|azure\s+certified|google\s+cloud\s+certified|pmp|scrum\s+master)\b/i.test(
+      resumeText
+    );
+  const hasCleanFormat = !/[│┼╔╗╚╝═]{2,}/.test(resumeText) && !isCorruptedResumeText(resumeText);
+
+  const metricSignals = countQuantifiedSignals(resumeText);
+  const matchedVerbsCount = STRONG_ACTION_VERBS.filter((v) => v.pattern.test(resumeText)).length;
+  const weakHits = WEAK_PASSIVE_PATTERNS.filter((w) => w.test(resumeText)).length;
+
+  const yearsMatch =
+    (structured.totalYearsExperience || "").match(/\b(\d{1,2})/) ||
+    resumeText.match(/\b(\d{1,2})(?:\.\d)?\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:experience|exp)\b/i);
+  const candidateYears = yearsMatch ? parseInt(yearsMatch[1], 10) : 0;
+  const candidateIsSenior =
+    candidateYears >= 5 ||
+    /\b(senior|lead|principal|architect|staff)\b/i.test(
+      `${structured.headline} ${structured.currentDesignation} ${resumeText.slice(0, 1200)}`
+    );
+  const candidateTrack: "student_passout" | "working_professional" =
+    candidateYears >= 2 ? "working_professional" : "student_passout";
+
+  return {
+    resumeText,
+    wordCount,
+    structured,
+    extractedSkills,
+    inferredRoles,
+    ownsKeyword,
+    hasEmail,
+    hasPhone,
+    hasProfileLink,
+    hasSummaryOrHeadline,
+    hasExperienceOrProjects,
+    hasEducation,
+    hasEducationYear,
+    hasSkillsSection,
+    hasCertifications,
+    hasCleanFormat,
+    metricSignals,
+    matchedVerbsCount,
+    weakHits,
+    candidateYears,
+    candidateIsSenior,
+    candidateTrack,
+  };
+}
+
+function computeResumeTargetScore(
+  snapshot: ParsedResumeSnapshot,
+  params: {
+    targetRole: string;
+    jdText: string;
+    jdTags: string[];
+    hasExplicitJd: boolean;
+  }
+): CoreScoreComputation {
+  const { targetRole, jdText, jdTags, hasExplicitJd } = params;
+  const {
+    resumeText,
+    wordCount,
+    structured,
+    extractedSkills,
+    ownsKeyword,
+    hasEmail,
+    hasPhone,
+    hasProfileLink,
+    hasSummaryOrHeadline,
+    hasExperienceOrProjects,
+    hasEducation,
+    hasEducationYear,
+    hasSkillsSection,
+    hasCertifications,
+    hasCleanFormat,
+    metricSignals,
+    matchedVerbsCount,
+    weakHits,
+    candidateYears,
+    candidateIsSenior,
+  } = snapshot;
+
+  const benchmark = selectRoleBenchmark(`${targetRole} ${jdText.slice(0, 260)}`, extractedSkills);
+  const extractedJdKeywords = hasExplicitJd
+    ? normalizeAndDedupeSkills([
+        ...extractCanonicalKeywordsFromText(jdText, jdTags),
+        ...extractSkillsFromText(jdText),
+      ])
+    : [];
+
+  const criticalPool: string[] = [];
+  const bonusPool: string[] = [];
+  const pushUnique = (arr: string[], item: string, otherArr?: string[]) => {
+    const low = item.toLowerCase();
+    if (arr.some((x) => x.toLowerCase() === low)) return;
+    if (otherArr && otherArr.some((x) => x.toLowerCase() === low)) return;
+    arr.push(item);
+  };
+
+  if (hasExplicitJd && extractedJdKeywords.length > 0) {
+    for (const kw of extractedJdKeywords.slice(0, 10)) {
+      pushUnique(criticalPool, kw);
+    }
+    for (const kw of extractedJdKeywords.slice(10, 16)) {
+      pushUnique(bonusPool, kw, criticalPool);
+    }
+    if (criticalPool.length < 6) {
+      for (const bkw of benchmark.critical) {
+        if (criticalPool.length >= 8) break;
+        pushUnique(criticalPool, bkw, bonusPool);
+      }
+    }
+    for (const bkw of benchmark.bonus) {
+      if (bonusPool.length >= 6) break;
+      pushUnique(bonusPool, bkw, criticalPool);
+    }
+  } else {
+    for (const kw of benchmark.critical) pushUnique(criticalPool, kw);
+    for (const kw of benchmark.bonus) pushUnique(bonusPool, kw, criticalPool);
+  }
+
+  const matchedCritical: string[] = [];
+  const missingCriticalKeywords: string[] = [];
+  for (const kw of criticalPool) {
+    if (ownsKeyword(kw)) matchedCritical.push(kw);
+    else missingCriticalKeywords.push(kw);
+  }
+
+  const matchedBonus: string[] = [];
+  const missingBonusKeywords: string[] = [];
+  for (const kw of bonusPool) {
+    if (ownsKeyword(kw)) matchedBonus.push(kw);
+    else missingBonusKeywords.push(kw);
+  }
+
+  const matchedKeywords = [...matchedCritical, ...matchedBonus];
+
+  // Pillar 1: skillsMatch (0-35) — strictly from resume skills & keyword density
+  const criticalCoverage =
+    criticalPool.length > 0 ? matchedCritical.length / criticalPool.length : 0.75;
+  const bonusCoverage = bonusPool.length > 0 ? matchedBonus.length / bonusPool.length : 0.5;
+  let rawSkillsMatch = 0;
+  if (extractedSkills.length === 0 && resumeText.length < 30) {
+    rawSkillsMatch = 0;
+  } else if (hasExplicitJd) {
+    const breadthBonus = Math.min(3, Math.floor(extractedSkills.length / 4));
+    rawSkillsMatch = Math.round(criticalCoverage * 27 + bonusCoverage * 5 + breadthBonus);
+  } else {
+    const breadthBonus = Math.min(8, Math.round((Math.min(extractedSkills.length, 12) / 12) * 8));
+    rawSkillsMatch = Math.round(criticalCoverage * 22 + bonusCoverage * 5 + breadthBonus);
+  }
+  const skillsMatch = clamp(rawSkillsMatch, 0, 35);
+
+  // Pillar 2: impactMetrics (0-20) — strictly from quantified metrics inside resumeText
+  let impactMetrics = resumeText.length >= 120 ? 2 : 0;
+  if (metricSignals >= 12) impactMetrics = 20;
+  else if (metricSignals >= 9) impactMetrics = 18;
+  else if (metricSignals >= 6) impactMetrics = 15;
+  else if (metricSignals >= 4) impactMetrics = 13;
+  else if (metricSignals >= 2) impactMetrics = 10;
+  else if (metricSignals >= 1) impactMetrics = 7;
+  impactMetrics = clamp(impactMetrics, 0, 20);
+
+  // Pillar 3: sectionCompleteness (0-20) — strictly from sections present in resumeText
+  let sectionCompleteness = 0;
+  if (hasEmail) sectionCompleteness += 2;
+  if (hasPhone) sectionCompleteness += 2;
+  if (hasProfileLink) sectionCompleteness += 2;
+  if (hasSummaryOrHeadline) sectionCompleteness += 2;
+  if (hasExperienceOrProjects) sectionCompleteness += 3;
+  if (hasEducation) sectionCompleteness += 3;
+  if (hasSkillsSection && extractedSkills.length >= 4) sectionCompleteness += 3;
+  else if (hasSkillsSection || extractedSkills.length >= 4) sectionCompleteness += 2;
+  else if (extractedSkills.length >= 1) sectionCompleteness += 1;
+  if (hasCleanFormat && wordCount >= 180 && wordCount <= 1400) sectionCompleteness += 2;
+  else if (hasCleanFormat && wordCount >= 80) sectionCompleteness += 1;
+  if (hasCertifications || Boolean(structured.cgpa?.trim()) || hasEducationYear) {
+    sectionCompleteness += 1;
+  }
+  sectionCompleteness = clamp(sectionCompleteness, 0, 20);
+
+  // Pillar 4: actionVerbs (0-15) — strictly from resumeText verbs & seniority
+  let verbBase = 1;
+  if (matchedVerbsCount >= 7) verbBase = 9;
+  else if (matchedVerbsCount >= 5) verbBase = 8;
+  else if (matchedVerbsCount >= 3) verbBase = 6;
+  else if (matchedVerbsCount >= 1) verbBase = 4;
+
+  const passiveBonus = clamp(3 - weakHits, 0, 3);
+
+  const targetWantsSenior = /\b(senior|lead|architect|principal|[5-9]\+\s*years?)\b/i.test(
+    `${targetRole} ${jdText.slice(0, 500)}`
+  );
+  const targetWantsEntry = /\b(fresher|trainee|intern|entry[- ]level|junior|0\s*-\s*2|graduate)\b/i.test(
+    `${targetRole} ${jdText.slice(0, 500)}`
+  );
+
+  let seniorityPts = 2;
+  if (targetWantsSenior) {
+    seniorityPts = candidateIsSenior ? 3 : candidateYears >= 2 ? 2 : 1;
+  } else if (targetWantsEntry) {
+    seniorityPts = 3;
+  } else {
+    seniorityPts = candidateIsSenior || hasSummaryOrHeadline ? 3 : 2;
+  }
+  const actionVerbs = clamp(verbBase + passiveBonus + seniorityPts, 0, 15);
+
+  // Pillar 5: roleAlignment (0-10) — strictly from resumeText, inferred roles, education & certs
+  const roleTokens = targetRole
+    .toLowerCase()
+    .replace(/[^a-z0-9+#.\s]/g, " ")
+    .split(/\s+/)
+    .filter(
+      (t) =>
+        t.length >= 3 &&
+        !["and", "the", "for", "with", "remote", "india", "drive", "placement", "open"].includes(t)
+    );
+
+  const roleCorpus = [
+    structured.headline,
+    structured.currentDesignation,
+    resumeText.slice(0, 2500),
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  const matchedRoleTokens = roleTokens.filter((tk) => roleCorpus.includes(tk));
+  const titleRatio = roleTokens.length > 0 ? matchedRoleTokens.length / roleTokens.length : 0.5;
+  const titlePts = clamp(Math.round(titleRatio * 6), 0, 6);
+
+  const domainCertMatch =
+    (/salesforce|apex|lwc|fsl/i.test(targetRole) &&
+      /salesforce\s+certified|platform\s+developer|trailhead|administrator\s+certified/i.test(resumeText)) ||
+    (/aws|cloud|devops/i.test(targetRole) &&
+      /(?:aws|azure|google\s+cloud|kubernetes|cka|terraform)\s+certified|certified\s+(?:solutions|cloud|devops)/i.test(
+        resumeText
+      )) ||
+    (/data|analyst|bi|python|ai|ml/i.test(targetRole) &&
+      /(?:power\s*bi|tableau|google\s+data|aws|databricks|microsoft)\s+certified|certification/i.test(
+        resumeText
+      )) ||
+    (/react|full[- ]?stack|software|web|engineer|java|qa/i.test(targetRole) && hasCertifications);
+
+  let credentialPts = 0;
+  if (domainCertMatch) credentialPts = 4;
+  else if (hasCertifications) credentialPts = 3;
+  else if (hasEducation && hasExperienceOrProjects) credentialPts = 2;
+  else if (hasEducation) credentialPts = 1;
+
+  const roleAlignment = clamp(titlePts + credentialPts, 0, 10);
+
+  const overallScore = clamp(
+    skillsMatch + impactMetrics + sectionCompleteness + actionVerbs + roleAlignment,
+    0,
+    100
+  );
+  const grade = getGradeFromScore(overallScore);
+
+  const rawPassProb = Math.round(
+    overallScore * 0.92 +
+      (missingCriticalKeywords.length === 0 ? 6 : 0) +
+      (resumeText.length >= 120 ? 3 : -6)
+  );
+  const passProbabilityPct = clamp(rawPassProb, 12, 98);
+
+  return {
+    overallScore,
+    grade,
+    passProbabilityPct,
+    pillars: {
+      skillsMatch,
+      impactMetrics,
+      sectionCompleteness,
+      actionVerbs,
+      roleAlignment,
+    },
+    matchedKeywords,
+    missingCriticalKeywords,
+    missingBonusKeywords,
+    metricSignals,
+    criticalCoverage,
+  };
+}
+
+function buildResumeFormatChecks(
+  snapshot: ParsedResumeSnapshot,
+  primary: CoreScoreComputation
+): AtsFormatCheck[] {
+  const {
+    structured,
+    extractedSkills,
+    wordCount,
+    hasEmail,
+    hasPhone,
+    hasProfileLink,
+    hasExperienceOrProjects,
+    hasEducation,
+    hasCleanFormat,
+    matchedVerbsCount,
+    weakHits,
+  } = snapshot;
+
+  const educationLabel = structured.education?.trim()
+    ? sanitizeIsoDatesInLabel(structured.education.trim())
+    : "";
+
+  return [
+    {
+      label: "Contact Header (Email, Phone & Links)",
+      passed: hasEmail && (hasPhone || hasProfileLink),
+      fix:
+        hasEmail && (hasPhone || hasProfileLink)
+          ? `Contact details verified from resume (${[
+              hasEmail ? "Email" : "",
+              hasPhone ? "Phone" : "",
+              hasProfileLink ? "LinkedIn/GitHub" : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")}).`
+          : "Include your email address, phone number, and LinkedIn or GitHub URL clearly at the top of your resume.",
+    },
+    {
+      label: "Education & Degree Clarity",
+      passed: hasEducation,
+      fix: hasEducation
+        ? educationLabel
+          ? `Education detected in resume: ${educationLabel}${structured.cgpa ? ` (CGPA: ${structured.cgpa})` : ""}.`
+          : "Education section and academic credentials detected cleanly in resume."
+        : "Add a clear Education section with your degree (e.g., B.Tech / B.E. / MCA / B.Sc), college/university, and graduation year.",
+    },
+    {
+      label: "Skills & Keyword Density",
+      passed: extractedSkills.length >= 6 && primary.criticalCoverage >= 0.6,
+      fix:
+        extractedSkills.length >= 6 && primary.criticalCoverage >= 0.6
+          ? `${extractedSkills.length} verified skills detected in resume (${Math.round(
+              primary.criticalCoverage * 100
+            )}% critical keyword match).`
+          : `Detected ${extractedSkills.length} skill(s) in resume (${Math.round(
+              primary.criticalCoverage * 100
+            )}% critical match). Add a dedicated Technical Skills section with missing role keywords.`,
+    },
+    {
+      label: "Experience & Quantified Impact",
+      passed: hasExperienceOrProjects && primary.metricSignals >= 3,
+      fix:
+        hasExperienceOrProjects && primary.metricSignals >= 3
+          ? "Experience/project history with strong quantified impact metrics (%, scale, latency, users) detected."
+          : "Add concrete quantified outcomes to your experience or project bullets (e.g., 'Reduced latency by 38%', 'Served 10K+ users').",
+    },
+    {
+      label: "Action Verbs & Concise Phrasing",
+      passed: matchedVerbsCount >= 3 && weakHits <= 2,
+      fix:
+        matchedVerbsCount >= 3 && weakHits <= 2
+          ? `${matchedVerbsCount} strong engineering/delivery action verbs detected with clean active phrasing.`
+          : "Start bullets with strong action verbs (Architected, Built, Automated, Optimized, Delivered) and replace passive phrases like 'Responsible for' or 'Worked on'.",
+    },
+    {
+      label: "Clean Single-Column ATS Format & Length",
+      passed: hasCleanFormat && wordCount >= 180 && wordCount <= 1400,
+      fix:
+        hasCleanFormat && wordCount >= 180 && wordCount <= 1400
+          ? `Clean machine-readable single-column resume text verified (${wordCount} words).`
+          : !hasCleanFormat
+            ? "Export a clean single-column PDF/DOCX resume without complex multi-column tables or text boxes."
+            : wordCount < 180
+              ? `Resume is brief (${wordCount} words). Expand project and experience bullets with concrete technical outcomes.`
+              : `Resume is lengthy (${wordCount} words). Trim older filler lines so it scans cleanly within 1–2 pages.`,
+    },
+  ];
+}
+
+function buildResumeQuickFixes(
+  primary: CoreScoreComputation,
+  formatChecks: AtsFormatCheck[]
+): string[] {
+  const quickFixes: string[] = [];
+  if (primary.missingCriticalKeywords.length > 0) {
+    quickFixes.push(
+      `Add ${primary.missingCriticalKeywords.slice(0, 3).join(", ")} to recover up to +${Math.min(
+        22,
+        primary.missingCriticalKeywords.length * 4
+      )} ATS points`
+    );
+  }
+  for (const chk of formatChecks) {
+    if (!chk.passed) {
+      quickFixes.push(chk.fix);
+    }
+  }
+  if (quickFixes.length === 0) {
+    quickFixes.push(
+      "Your resume is in the top ATS tier — export a tailored 1-page PDF for each target company."
+    );
+  }
+  return quickFixes.slice(0, 5);
+}
+
+function buildResumeTailoredSummary(params: {
+  snapshot: ParsedResumeSnapshot;
+  targetRole: string;
+  targetCompany: string;
+  matchedKeywords: string[];
+  missingCriticalKeywords: string[];
+}): string {
+  const { snapshot, targetRole, targetCompany, matchedKeywords, missingCriticalKeywords } = params;
+  const { structured, extractedSkills, candidateTrack, candidateYears } = snapshot;
+
+  const coreStack = Array.from(
+    new Set([
+      ...matchedKeywords.slice(0, 5),
+      ...extractedSkills.slice(0, 4),
+      ...missingCriticalKeywords.slice(0, 2),
+    ])
+  ).slice(0, 5);
+
+  const stackPhrase =
+    coreStack.length > 0
+      ? coreStack.join(", ")
+      : `${targetRole} fundamentals, modular APIs, and clean engineering`;
+
+  const cleanCompany =
+    targetCompany && !/benchmark|target employer/i.test(targetCompany)
+      ? targetCompany
+      : "high-impact product and engineering teams";
+  const focusSkills = Array.from(
+    new Set([...matchedKeywords.slice(0, 2), ...missingCriticalKeywords.slice(0, 2)])
+  ).slice(0, 3);
+
+  if (candidateTrack === "student_passout") {
+    const degreePart = sanitizeIsoDatesInLabel(structured.education || "Engineering");
+    const cgpaNote = structured.cgpa?.trim() ? ` (CGPA: ${structured.cgpa.trim()})` : "";
+    const sentence1 = `High-potential ${targetRole} candidate (${degreePart}${cgpaNote}) with hands-on proficiency across ${stackPhrase}.`;
+    const sentence2 =
+      structured.projects.length > 0
+        ? `Built end-to-end project deliverables (${structured.projects[0].slice(0, 85)}) translating core engineering fundamentals into clean, scalable software.`
+        : `Proven ability to translate business and engineering requirements into clean, modular implementations, automated workflows, and data-driven solutions.`;
+    const sentence3 = `Ready for immediate Day-1 onboarding with ${cleanCompany}, bringing strong ownership in ${
+      focusSkills.length > 0 ? focusSkills.join(", ") : "modern cloud engineering"
+    }.`;
+    return `${sentence1} ${sentence2} ${sentence3}`;
+  }
+
+  const activeRole = structured.currentDesignation?.trim() || targetRole;
+  const activeComp = structured.currentCompany?.trim() || "";
+  const sentence1 =
+    candidateYears >= 1
+      ? `Results-driven ${targetRole} with ${candidateYears}+ years of production engineering experience architecting and scaling enterprise solutions across ${stackPhrase}.`
+      : `Results-driven ${targetRole} with proven production experience across ${stackPhrase}.`;
+  const sentence2 = activeComp
+    ? `Proven track record as ${activeRole} at ${activeComp}, delivering high-reliability automation, clean scalable architecture, and measurable operational efficiency gains.`
+    : `Proven ability to lead end-to-end enterprise implementations, API integrations, and performance optimizations with high engineering rigor.`;
+  const sentence3 = `Ready to drive immediate architectural and delivery impact for ${cleanCompany} (${
+    focusSkills.length > 0 ? focusSkills.join(", ") : "enterprise cloud stack"
+  }).`;
+
+  return `${sentence1} ${sentence2} ${sentence3}`;
+}
+
+function buildResumeBulletUpgrades(params: {
+  resumeText: string;
+  targetRole: string;
+  targetCompany: string;
+  matchedKeywords: string[];
+  missingCriticalKeywords: string[];
+}): AtsBulletUpgrade[] {
+  const { resumeText, targetRole, targetCompany, matchedKeywords, missingCriticalKeywords } = params;
+
+  const isSalesforceTrack =
+    /salesforce|apex|lwc|fsl|crm|flows/i.test(targetRole) ||
+    matchedKeywords.some((k) => /salesforce|apex|lwc|fsl|flows|soql/i.test(k));
+  const isDataTrack =
+    /data|analyst|power\s*bi|tableau|sql/i.test(targetRole) && !isSalesforceTrack;
+
+  const kwPrimary =
+    matchedKeywords[0] || missingCriticalKeywords[0] || (isSalesforceTrack ? "Salesforce" : "React");
+  const kwSecondary =
+    matchedKeywords[1] ||
+    missingCriticalKeywords[1] ||
+    (isSalesforceTrack ? "Apex & LWC" : "TypeScript & REST APIs");
+  const kwFocus =
+    missingCriticalKeywords[0] ||
+    matchedKeywords[2] ||
+    (isSalesforceTrack ? "Record-Triggered Flows" : "SQL");
+
+  const candidateBullets: string[] = [];
+  if (resumeText.length > 60) {
+    const resumeLines = resumeText
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[•▪\-*]\s*/, "").trim())
+      .filter(
+        (l) =>
+          l.length >= 35 &&
+          l.length <= 190 &&
+          !/^(summary|experience|education|skills|certifications)/i.test(l) &&
+          !l.includes("@")
+      );
+    for (const rl of resumeLines) {
+      if (candidateBullets.length >= 5) break;
+      if (!candidateBullets.includes(rl)) candidateBullets.push(rl);
+    }
+  }
+
+  const upgrades: AtsBulletUpgrade[] = [];
+  if (isSalesforceTrack) {
+    upgrades.push(
+      {
+        original:
+          candidateBullets[0] ||
+          `Worked on ${kwPrimary} CRM customization, Flows, and Apex components for business users.`,
+        upgraded: `Architected scalable ${kwPrimary} & ${kwSecondary} solutions with governor-limit-safe trigger frameworks and ${kwFocus}, cutting manual case/lead turnaround time by 42% across 350+ active CRM users.`,
+        reason: `Applies Google's XYZ formula: replaces generic delivery phrasing with quantified business velocity (+42% faster turnaround, 350+ users) and exact ATS keywords (${kwPrimary}, ${kwFocus}).`,
+      },
+      {
+        original:
+          candidateBullets[1] ||
+          `Implemented REST/SOAP integrations, custom objects, and approval workflows across sandboxes.`,
+        upgraded: `Engineered fault-tolerant REST/SOAP API integrations and automated multi-stage Record-Triggered Flows with 99.8% data sync accuracy, eliminating 18+ hours/week of manual reconciliation.`,
+        reason: `Adds concrete reliability & time-saved metrics (99.8% sync accuracy, 18+ hrs/week saved) that Workday and Greenhouse recruiter scorecards rank in the top decile.`,
+      },
+      {
+        original:
+          candidateBullets[2] ||
+          `Handled Data Loader migrations, security profiles, permission sets, and reports & dashboards.`,
+        upgraded: `Executed zero-loss Data Loader migrations of 120K+ legacy CRM records while enforcing least-privilege Permission Sets, Validation Rules, and real-time Executive Dashboards for ${targetRole} stakeholders.`,
+        reason: `Transforms routine admin duties into high-scale data governance proof (120K+ records, zero-loss migration) aligned directly to ${targetCompany}.`,
+      },
+      {
+        original:
+          candidateBullets[3] ||
+          `Owned sandbox-to-production releases, code reviews, and requirement workshops with stakeholders.`,
+        upgraded: `Spearheaded end-to-end Agile/Scrum sprint delivery and CI/CD sandbox-to-production deployments with >88% Apex test coverage, reducing post-release defects by 35%.`,
+        reason: `Highlights >88% Apex test coverage and defect reduction (-35%) — two high-signal engineering KPIs Salesforce hiring managers scan for first.`,
+      }
+    );
+  } else if (isDataTrack) {
+    upgrades.push(
+      {
+        original:
+          candidateBullets[0] ||
+          `Analyzed business datasets using SQL, Excel, and dashboards to support reporting teams.`,
+        upgraded: `Engineered automated ${kwPrimary} & ${kwSecondary} analytics pipelines and interactive KPI dashboards tracking 250K+ rows, accelerating weekly executive reporting by 55%.`,
+        reason: `Injects dataset volume (250K+ rows) and speed improvement (+55%) using the Accomplished [X] measured by [Y] via [Z] framework.`,
+      },
+      {
+        original:
+          candidateBullets[1] ||
+          `Cleaned CSV/Excel files and wrote SQL queries for data validation and insights.`,
+        upgraded: `Optimized complex relational SQL queries, CTEs, and ETL validation scripts to raise data accuracy to 99.6% and uncover 3 high-impact operational cost-saving opportunities.`,
+        reason: `Elevates "wrote SQL queries" into measurable data quality (99.6%) and strategic decision impact.`,
+      },
+      {
+        original:
+          candidateBullets[2] ||
+          `Built reports and visualizations for stakeholders across multiple departments.`,
+        upgraded: `Designed self-serve ${kwFocus} & Power BI executive scorecards adopted by 40+ cross-functional stakeholders, cutting ad-hoc reporting requests by 38%.`,
+        reason: `Quantifies stakeholder adoption (40+ users) and workload reduction (-38%) while embedding ${kwFocus}.`,
+      }
+    );
+  } else {
+    upgrades.push(
+      {
+        original:
+          candidateBullets[0] ||
+          `Developed web application features using ${kwPrimary}, ${kwSecondary}, and backend APIs.`,
+        upgraded: `Engineered production-grade ${kwPrimary} & ${kwSecondary} modules backed by modular ${kwFocus} services, improving page interactivity (LCP) by 38% and supporting 10K+ daily requests.`,
+        reason: `Pairs strong engineering verb ("Engineered") with latency/scale metrics (38% faster LCP, 10K+ requests) and exact JD tech stack.`,
+      },
+      {
+        original:
+          candidateBullets[1] ||
+          `Built REST APIs and database schemas for user authentication and dashboard workflows.`,
+        upgraded: `Architected secure RESTful APIs and indexed SQL schemas with sub-120ms p95 query response times, reducing backend error rates by 45% across core workflows.`,
+        reason: `Adds concrete p95 latency (<120ms) and reliability gains (-45% error rate) that differentiate top engineering resumes.`,
+      },
+      {
+        original:
+          candidateBullets[2] ||
+          `Collaborated with team members using Git, Docker, and Agile sprints to deliver releases.`,
+        upgraded: `Automated containerized CI/CD deployment workflows using Git, Docker, and automated test suites, cutting release cycle time by 50% across bi-weekly Agile sprints.`,
+        reason: `Replaces passive "Collaborated with" with ownership of CI/CD velocity (+50% faster deployments).`,
+      },
+      {
+        original:
+          candidateBullets[3] ||
+          `Worked on UI components, form validation, and bug fixes for client projects.`,
+        upgraded: `Delivered 15+ reusable, accessible UI components and strict TypeScript validation layers aligned with ${targetCompany} engineering standards, boosting user task completion by 28%.`,
+        reason: `Eliminates weak phrase "Worked on" in favor of quantified component reuse (15+ modules) and UX conversion lift (+28%).`,
+      }
+    );
+  }
+
+  return upgrades.slice(0, 4);
+}
+
+/**
+ * Pure, 100% deterministic resume ATS scoring engine shared by both
+ * `/api/student/ats-analyze` and `/api/public/ats-check`.
+ * Identical resume text + target options ALWAYS produce identical scores
+ * regardless of which user account/profile uploaded the resume.
+ */
+export function analyzeResumeTextAts(
+  resumeText: string,
+  options?: ResumeAtsOptions
+): ResumeAtsAnalysis {
+  const snapshot = parseResumeSnapshot(resumeText);
+  const customJd = (options?.jobDescription || "").trim();
+  const customTitle = (options?.targetRole || "").trim();
+  const customCompany = (options?.targetCompany || "").trim();
+  const jdTags = options?.jdTags || [];
+  const hasExplicitJd = Boolean(
+    options?.hasExplicitJd ?? (customJd.length > 0 || jdTags.length > 0)
+  );
+
+  let targetRole = "";
+  let targetCompany = "";
+  let jdText = "";
+
+  if (hasExplicitJd) {
+    const bench = selectRoleBenchmark(
+      `${customTitle} ${customJd.slice(0, 300)}`,
+      snapshot.extractedSkills
+    );
+    targetRole = customTitle || bench.roleLabel;
+    targetCompany = customCompany || "External Job Posting";
+    jdText = `${targetRole} ${targetCompany} ${customJd} ${jdTags.join(" ")}`.trim();
+  } else if (customTitle) {
+    targetRole = customTitle;
+    targetCompany = customCompany || "Target Employer";
+    jdText = `${targetRole} ${targetCompany}`.trim();
+  } else {
+    const resumeRoleHint =
+      snapshot.structured.currentDesignation ||
+      snapshot.inferredRoles[0] ||
+      snapshot.structured.headline ||
+      "";
+    const defaultBench = selectRoleBenchmark(resumeRoleHint, snapshot.extractedSkills);
+    targetRole =
+      snapshot.structured.currentDesignation ||
+      snapshot.inferredRoles[0] ||
+      defaultBench.roleLabel ||
+      "Software Engineer";
+    targetCompany = customCompany || "Top Hiring Employers (Role Benchmark)";
+    jdText = targetRole;
+  }
+
+  const primary = computeResumeTargetScore(snapshot, {
+    targetRole,
+    jdText,
+    jdTags,
+    hasExplicitJd,
+  });
+
+  const formatChecks = buildResumeFormatChecks(snapshot, primary);
+  const quickFixes = buildResumeQuickFixes(primary, formatChecks);
+
+  return {
+    overallScore: primary.overallScore,
+    grade: primary.grade,
+    passProbabilityPct: primary.passProbabilityPct,
+    wordCount: snapshot.wordCount,
+    candidateTrack: snapshot.candidateTrack,
+    pillars: primary.pillars,
+    targetRole,
+    targetCompany,
+    extractedSkills: snapshot.extractedSkills,
+    matchedKeywords: primary.matchedKeywords,
+    missingCriticalKeywords: primary.missingCriticalKeywords,
+    missingBonusKeywords: primary.missingBonusKeywords,
+    formatChecks,
+    quickFixes,
+    metricSignals: primary.metricSignals,
+    criticalCoverage: primary.criticalCoverage,
+    structured: snapshot.structured,
+    inferredRoles: snapshot.inferredRoles,
+  };
+}
+
 export function analyzeAtsForStudent(
   studentId: number,
   options?: AnalyzeAtsOptions
@@ -1370,63 +2214,14 @@ export function analyzeAtsForStudent(
     .prepare("SELECT resume_text FROM student_profiles WHERE user_id = ?")
     .get(studentId) as { resume_text?: unknown } | undefined;
 
-  const storedResumeText = String(resumeRow?.resume_text || "");
-  const verifiedStoredResumeText = doesResumeMatchStudentIdentity(
-    storedResumeText,
-    profile.linkedin_profile.fullName || profile.full_name,
-    profile.email,
-    profile.linkedin_profile.handle || ""
-  )
-    ? storedResumeText
-    : "";
+  const storedResumeText = String(resumeRow?.resume_text || "").trim();
   const effectiveResumeText =
     options?.customResumeText && options.customResumeText.trim().length > 0
       ? options.customResumeText.trim()
-      : verifiedStoredResumeText;
+      : storedResumeText;
 
-  const allStudentSkills = Array.from(
-    new Set(
-      [...profile.skills, ...(profile.linkedin_profile.topSkills || [])]
-        .map((s) => s.trim())
-        .filter(Boolean)
-    )
-  );
-
-  const gradInfo = parseGraduationDateInfo(profile.graduation_year);
-
-  const studentCorpus = [
-    profile.headline,
-    profile.experience_level,
-    profile.college_branch,
-    profile.graduation_year
-      ? `Class of ${gradInfo.monthYear} (${gradInfo.yearOnly}) ${profile.graduation_year}`
-      : "",
-    profile.cgpa ? `CGPA ${profile.cgpa}` : "",
-    profile.internship_summary,
-    ...(profile.academic_projects || []),
-    profile.years_of_experience,
-    profile.current_company,
-    profile.current_designation,
-    profile.notice_period,
-    allStudentSkills.join(", "),
-    profile.target_roles.join(", "),
-    profile.linkedin_profile.headline,
-    profile.linkedin_profile.totalExperience,
-    profile.linkedin_profile.about,
-    ...profile.linkedin_profile.experience.flatMap((e) => [
-      e.title,
-      e.company,
-      e.duration,
-      ...e.highlights,
-    ]),
-    ...profile.linkedin_profile.certifications.map((c) => `${c.name} ${c.issuer}`),
-    ...profile.linkedin_profile.education.map((ed) => `${ed.degree} ${ed.school}`),
-    effectiveResumeText,
-  ]
-    .filter(Boolean)
-    .join("\n");
-
-  const ownsKeyword = buildStudentOwnedSkillChecker(allStudentSkills, studentCorpus);
+  const hasValidResumeText =
+    effectiveResumeText.length >= 50 && !isCorruptedResumeText(effectiveResumeText);
 
   // Load portal jobs from SQLite for both target job lookup and top-8 quick switcher
   const rawJobRows = db
@@ -1474,6 +2269,161 @@ export function analyzeAtsForStudent(
   const customJd = (options?.customJdText || "").trim();
   const customTitle = (options?.customJobTitle || "").trim();
   const customCompany = (options?.customCompany || "").trim();
+
+  // DETERMINISTIC RESUME-FIRST PATH:
+  // When an uploaded (or pasted) resume is present, score strictly from the resume's
+  // own text, extracted skills, education, experience, and impact metrics so the exact
+  // same resume ALWAYS receives the exact same ATS score across any user profile.
+  if (hasValidResumeText) {
+    const snapshot = parseResumeSnapshot(effectiveResumeText);
+
+    let targetRole = "";
+    let targetCompany = "";
+    let jdText = "";
+    let jdTags: string[] = [];
+    let hasExplicitJd = false;
+
+    if (customJd.length > 0) {
+      const fallbackBench = selectRoleBenchmark(
+        `${customTitle} ${customJd.slice(0, 300)}`,
+        snapshot.extractedSkills
+      );
+      targetRole = customTitle || fallbackBench.roleLabel;
+      targetCompany = customCompany || "External Job Posting";
+      jdText = `${targetRole} ${targetCompany} ${customJd}`;
+      hasExplicitJd = true;
+    } else if (selectedJob) {
+      targetRole = customTitle || selectedJob.title;
+      targetCompany = customCompany || selectedJob.company;
+      jdTags = selectedJob.tags;
+      jdText = `${selectedJob.title} ${selectedJob.company} ${selectedJob.description} ${selectedJob.tags.join(" ")}`;
+      hasExplicitJd = true;
+    } else if (customTitle.length > 0) {
+      targetRole = customTitle;
+      targetCompany = customCompany || "Target Employer";
+      jdText = `${customTitle} ${targetCompany}`;
+      hasExplicitJd = false;
+    } else {
+      const resumeRoleHint =
+        snapshot.structured.currentDesignation ||
+        snapshot.inferredRoles[0] ||
+        snapshot.structured.headline ||
+        "";
+      const defaultBench = selectRoleBenchmark(resumeRoleHint, snapshot.extractedSkills);
+      targetRole =
+        snapshot.structured.currentDesignation ||
+        snapshot.inferredRoles[0] ||
+        defaultBench.roleLabel ||
+        "Software Engineer";
+      targetCompany = customCompany || "Top Hiring Employers (Role Benchmark)";
+      jdText = targetRole;
+      hasExplicitJd = false;
+    }
+
+    const primary = computeResumeTargetScore(snapshot, {
+      targetRole,
+      jdText,
+      jdTags,
+      hasExplicitJd,
+    });
+    const formatChecks = buildResumeFormatChecks(snapshot, primary);
+    const quickFixes = buildResumeQuickFixes(primary, formatChecks);
+    const bulletUpgrades = buildResumeBulletUpgrades({
+      resumeText: snapshot.resumeText,
+      targetRole,
+      targetCompany,
+      matchedKeywords: primary.matchedKeywords,
+      missingCriticalKeywords: primary.missingCriticalKeywords,
+    });
+    const tailoredSummary = buildResumeTailoredSummary({
+      snapshot,
+      targetRole,
+      targetCompany,
+      matchedKeywords: primary.matchedKeywords,
+      missingCriticalKeywords: primary.missingCriticalKeywords,
+    });
+
+    const scoredPortalJobs: AtsTopJobScore[] = portalJobs.map((job) => {
+      const jobRes = computeResumeTargetScore(snapshot, {
+        targetRole: job.title,
+        jdText: `${job.title} ${job.company} ${job.description} ${job.tags.join(" ")}`,
+        jdTags: job.tags,
+        hasExplicitJd: true,
+      });
+      return {
+        jobId: job.id,
+        title: job.title,
+        company: job.company,
+        atsScore: jobRes.overallScore,
+        missingCount: jobRes.missingCriticalKeywords.length,
+      };
+    });
+
+    scoredPortalJobs.sort((a, b) => b.atsScore - a.atsScore || a.missingCount - b.missingCount);
+    const topJobScores = scoredPortalJobs.slice(0, 8);
+
+    return {
+      overallScore: primary.overallScore,
+      grade: primary.grade,
+      passProbabilityPct: primary.passProbabilityPct,
+      candidateTrack: snapshot.candidateTrack,
+      pillars: primary.pillars,
+      targetRole,
+      targetCompany,
+      matchedKeywords: primary.matchedKeywords,
+      missingCriticalKeywords: primary.missingCriticalKeywords,
+      missingBonusKeywords: primary.missingBonusKeywords,
+      formatChecks,
+      bulletUpgrades,
+      tailoredSummary,
+      topJobScores,
+      quickFixes,
+    };
+  }
+
+  // PROFILE-ONLY FALLBACK (used only when no resume has been uploaded yet)
+  const allStudentSkills = Array.from(
+    new Set(
+      [...profile.skills, ...(profile.linkedin_profile.topSkills || [])]
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
+
+  const gradInfo = parseGraduationDateInfo(profile.graduation_year);
+
+  const studentCorpus = [
+    profile.headline,
+    profile.experience_level,
+    profile.college_branch,
+    profile.graduation_year
+      ? `Class of ${gradInfo.monthYear} (${gradInfo.yearOnly}) ${profile.graduation_year}`
+      : "",
+    profile.cgpa ? `CGPA ${profile.cgpa}` : "",
+    profile.internship_summary,
+    ...(profile.academic_projects || []),
+    profile.years_of_experience,
+    profile.current_company,
+    profile.current_designation,
+    profile.notice_period,
+    allStudentSkills.join(", "),
+    profile.target_roles.join(", "),
+    profile.linkedin_profile.headline,
+    profile.linkedin_profile.totalExperience,
+    profile.linkedin_profile.about,
+    ...profile.linkedin_profile.experience.flatMap((e) => [
+      e.title,
+      e.company,
+      e.duration,
+      ...e.highlights,
+    ]),
+    ...profile.linkedin_profile.certifications.map((c) => `${c.name} ${c.issuer}`),
+    ...profile.linkedin_profile.education.map((ed) => `${ed.degree} ${ed.school}`),
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const ownsKeyword = buildStudentOwnedSkillChecker(allStudentSkills, studentCorpus);
 
   let targetRole = "";
   let targetCompany = "";

@@ -9,7 +9,11 @@ import {
   extractRelevantTechForTarget,
   generateTailoredCoverLetter,
 } from "./cover-letter-engine";
-import { extractSkillsFromText } from "./resume-parser";
+import {
+  extractSkillsFromText,
+  isCorruptedFieldValue,
+  normalizeAndDedupeSkills,
+} from "./resume-parser";
 
 export type CandidateTrack = "student_passout" | "working_professional";
 
@@ -135,12 +139,15 @@ export function getStudentProfileById(
           ? "working_professional"
           : "student_passout";
 
+  const rawBranch = String(row.college_branch || "");
+  const safeBranch = isCorruptedFieldValue(rawBranch) ? "" : rawBranch;
+
   const base: StudentProfileData & { smtp_pass?: string } = {
     user_id: Number(row.user_id),
     full_name: String(row.full_name),
     email: String(row.email),
     phone: String(row.phone || ""),
-    college_branch: String(row.college_branch || ""),
+    college_branch: safeBranch,
     graduation_year: String(row.graduation_year || "2026"),
     linkedin_url: String(row.linkedin_url || ""),
     linkedin_connected: Boolean(row.linkedin_connected),
@@ -150,7 +157,7 @@ export function getStudentProfileById(
     resume_filename: String(row.resume_filename || ""),
     resume_path: String(row.resume_path || ""),
     resume_text: String(row.resume_text || ""),
-    skills: safeJsonArray(row.skills_json),
+    skills: normalizeAndDedupeSkills(safeJsonArray(row.skills_json)),
     target_roles: safeJsonArray(row.target_roles_json),
     preferred_locations: safeJsonArray(row.preferred_locations_json),
     experience_level: String(row.experience_level || "Fresher / Entry Level"),

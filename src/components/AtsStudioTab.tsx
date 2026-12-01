@@ -271,7 +271,10 @@ function buildFallbackAnalysis(
       : "D High Risk";
 
   const expLabel =
-    profile.linkedin_profile?.totalExperience || profile.experience_level || "Focused hands-on";
+    profile.years_of_experience ||
+    profile.linkedin_profile?.totalExperience ||
+    profile.experience_level ||
+    "Focused hands-on";
 
   const topSkillsLine =
     (matched.length > 0 ? matched : candidateSkills).slice(0, 5).join(", ") ||
@@ -451,6 +454,7 @@ function buildFallbackStudioCoverLetter(
   const fullName =
     profile.linkedin_profile?.fullName || profile.full_name || user.full_name || "Candidate";
   const senioritySummary =
+    profile.years_of_experience ||
     profile.linkedin_profile?.totalExperience ||
     profile.experience_level ||
     "Hands-on Engineering";
@@ -908,12 +912,10 @@ export function AtsStudioTab({
           const rawJson = (await atsRes.json()) as Record<string, unknown>;
           const normalized = normalizeApiAnalysis(rawJson, fallbackAnalysis);
           setAtsData(normalized);
+          const resolvedExp =
+            profile.years_of_experience || profile.linkedin_profile?.totalExperience;
           setResumeRoleHeadline(
-            `${normalized.targetRole}${
-              profile.linkedin_profile?.totalExperience
-                ? ` · ${profile.linkedin_profile.totalExperience}`
-                : ""
-            }`
+            `${normalized.targetRole}${resolvedExp ? ` · ${resolvedExp}` : ""}`
           );
           setResumeSummary(normalized.tailoredSummary);
         } else {
@@ -947,17 +949,18 @@ export function AtsStudioTab({
       customCompany,
       customJdText,
       fallbackAnalysis,
+      profile.years_of_experience,
       profile.linkedin_profile?.totalExperience,
     ]
   );
 
-  // Trigger live scan when selected portal job or profile skills change
+  // Trigger live scan when selected portal job, uploaded resume, or profile skills change
   useEffect(() => {
     if (scanMode === "portal") {
       void runFullScan({ forceCustom: false, jobOverrideId: selectedJobId });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedJobId, profile.skills.length]);
+  }, [selectedJobId, profile.skills.length, profile.resume_filename]);
 
   const activeAts = atsData || fallbackAnalysis;
   const activeCoverLetter = coverLetterData || fallbackCoverLetter;
@@ -2659,6 +2662,7 @@ export function AtsStudioTab({
                 </span>
                 <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold">
                   {copilotData?.seniorityLabel ||
+                    profile.years_of_experience ||
                     profile.linkedin_profile?.totalExperience ||
                     profile.experience_level}
                 </span>
@@ -3236,7 +3240,9 @@ export function AtsStudioTab({
               headline:
                 profile.headline || profile.linkedin_profile?.headline || activeAts.targetRole,
               experience_level:
-                profile.linkedin_profile?.totalExperience || profile.experience_level,
+                profile.years_of_experience ||
+                profile.linkedin_profile?.totalExperience ||
+                profile.experience_level,
               skills: Array.from(
                 new Set([
                   ...activeCoverLetter.relevantTech,

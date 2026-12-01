@@ -8,6 +8,8 @@ import {
   extractStructuredFieldsFromResume,
   extractTextFromBuffer,
   inferRolesFromSkills,
+  isCorruptedFieldValue,
+  normalizeAndDedupeSkills,
 } from "@/lib/resume-parser";
 import { getStudentProfileById } from "@/lib/job-engine";
 import { syncLinkedInProfileForStudent } from "@/lib/linkedin-profile";
@@ -60,20 +62,38 @@ export async function POST(request: Request) {
 
     const extractedText = extractTextFromBuffer(buffer, file.name);
     const structured = extractStructuredFieldsFromResume(extractedText);
-    const detectedSkills = extractSkillsFromText(extractedText);
-    const suggestedRoles = inferRolesFromSkills(detectedSkills, structured.headline);
+    const detectedSkills = normalizeAndDedupeSkills(extractSkillsFromText(extractedText));
+    const roleHint = [structured.headline, structured.currentDesignation].filter(Boolean).join(" | ");
+    const suggestedRoles = inferRolesFromSkills(detectedSkills, roleHint);
 
     const db = getDb();
     db.prepare("INSERT OR IGNORE INTO student_profiles (user_id) VALUES (?)").run(user.id);
 
-    // Update phone, LinkedIn URL, and degree/branch on users record from the newly uploaded resume
-    if (structured.phone || structured.linkedinUrl || structured.education) {
+    // Self-heal any previously corrupted college_branch (e.g. bEe$2mfY from legacy .docx parsing)
+    const curUserRow = db
+      .prepare("SELECT college_branch FROM users WHERE id = ? LIMIT 1")
+      .get(user.id) as { college_branch?: string } | undefined;
+    const prevBranchCorrupted = isCorruptedFieldValue(String(curUserRow?.college_branch || ""));
+
+    // Update phone, LinkedIn URL, degree/branch, and graduation year on users record from the newly uploaded resume
+    if (
+      structured.phone ||
+      structured.linkedinUrl ||
+      structured.education ||
+      structured.graduationYear ||
+      prevBranchCorrupted
+    ) {
       db.prepare(
         `UPDATE users
          SET phone = CASE WHEN ? != '' THEN ? ELSE phone END,
              linkedin_url = CASE WHEN ? != '' THEN ? ELSE linkedin_url END,
              linkedin_connected = CASE WHEN ? != '' THEN 1 ELSE linkedin_connected END,
-             college_branch = CASE WHEN ? != '' THEN ? ELSE college_branch END
+             college_branch = CASE
+               WHEN ? != '' THEN ?
+               WHEN ? = 1 THEN ''
+               ELSE college_branch
+             END,
+             graduation_year = CASE WHEN ? != '' THEN ? ELSE graduation_year END
          WHERE id = ?`
       ).run(
         structured.phone,
@@ -83,17 +103,23 @@ export async function POST(request: Request) {
         structured.linkedinUrl,
         structured.education,
         structured.education,
+        prevBranchCorrupted ? 1 : 0,
+        structured.graduationYear,
+        structured.graduationYear,
         user.id
       );
     }
 
     const existing = getStudentProfileById(user.id);
     // Strictly REPLACE skills & target roles with the newly uploaded resume's actual skills & inferred roles!
-    const nextSkills = detectedSkills.length > 0 ? detectedSkills : existing?.skills || [];
+    const nextSkills =
+      detectedSkills.length > 0
+        ? detectedSkills
+        : normalizeAndDedupeSkills(existing?.skills || []);
     const nextRoles = suggestedRoles;
 
     const yearsNumeric = structured.totalYearsExperience
-      ? parseInt(structured.totalYearsExperience, 10)
+      ? parseFloat(structured.totalYearsExperience) || 0
       : 0;
     const isExperiencedResume = yearsNumeric >= 2;
     const nextTrack: "student_passout" | "working_professional" = isExperiencedResume

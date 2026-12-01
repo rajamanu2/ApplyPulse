@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, setSessionCookie } from "@/lib/auth";
 import {
   ensureLinkedInProfileSync,
   LinkedInProfileRecord,
@@ -45,6 +45,7 @@ export async function POST(request: Request) {
         pdfFilename,
       });
       const profile = getStudentProfileById(user.id);
+      await setSessionCookie(user.id, user.role);
       await saveServerlessStateOverlay(user.id);
       return NextResponse.json({ ok: true, linkedinProfile, profile });
     }
@@ -61,6 +62,7 @@ export async function POST(request: Request) {
       livePayload: body.livePayload,
     });
     const profile = getStudentProfileById(user.id);
+    await setSessionCookie(user.id, user.role);
     await saveServerlessStateOverlay(user.id);
     return NextResponse.json({ ok: true, linkedinProfile, profile });
   } catch (err) {

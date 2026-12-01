@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, setSessionCookie } from "@/lib/auth";
 import { getDb } from "@/lib/db";
+import { isCorruptedFieldValue, isCorruptedResumeText } from "@/lib/resume-parser";
 import {
   AUTH_SIGNING_SECRET,
   saveServerlessStateOverlay,
@@ -72,7 +73,9 @@ export async function GET() {
     const db = getDb();
     const userRow = db
       .prepare(
-        "SELECT email, linkedin_url, linkedin_connected, naukri_url, naukri_connected, phone FROM users WHERE id = ? LIMIT 1"
+        `SELECT email, full_name, college_branch, graduation_year, center,
+                linkedin_url, linkedin_connected, naukri_url, naukri_connected, phone
+         FROM users WHERE id = ? LIMIT 1`
       )
       .get(user.id) as Record<string, unknown> | undefined;
 
@@ -180,6 +183,12 @@ export async function GET() {
           naukri_url: String(userRow?.naukri_url || ""),
           naukri_connected: Number(Boolean(userRow?.naukri_connected)),
           phone: String(userRow?.phone || ""),
+          full_name: String(userRow?.full_name || ""),
+          college_branch: isCorruptedFieldValue(String(userRow?.college_branch || ""))
+            ? ""
+            : String(userRow?.college_branch || ""),
+          graduation_year: String(userRow?.graduation_year || ""),
+          center: String(userRow?.center || ""),
           linkedin_synced_at: String(pRow.linkedin_synced_at || ""),
           linkedin_profile_json: String(pRow.linkedin_profile_json || "{}"),
         }
@@ -260,12 +269,16 @@ export async function GET() {
     };
 
     const vaultToken = encodeVaultToken(payload);
+    const resumeFilename = String(pRow?.resume_filename || "");
 
     return NextResponse.json({
       ok: true,
       email: user.email.toLowerCase(),
       ver,
       vaultToken,
+      hasResume: Boolean(resumeFilename || fullResume.length > 40),
+      resumeFilename,
+      resumeLength: fullResume.length,
     });
   } catch (err) {
     return NextResponse.json(
@@ -302,7 +315,8 @@ export async function POST(request: Request) {
       db.prepare("INSERT OR IGNORE INTO student_profiles (user_id) VALUES (?)").run(user.id);
 
       const p = payload.profileDelta;
-      const fullResume = payload.fullResumeText || p?.resume_excerpt || "";
+      const rawFullResume = payload.fullResumeText || p?.resume_excerpt || "";
+      const fullResume = isCorruptedResumeText(rawFullResume) ? "" : rawFullResume;
 
       // 1. Restore complete resume text, projects, and profile delta
       db.prepare(
@@ -401,15 +415,30 @@ export async function POST(request: Request) {
         user.id
       );
 
-      // 2. Restore user phone and linkedin/naukri
-      if (p?.phone || p?.linkedin_url || p?.naukri_url) {
+      // 2. Restore user phone, identity fields, and linkedin/naukri
+      const safeVaultBranch =
+        p?.college_branch && !isCorruptedFieldValue(p.college_branch) ? p.college_branch : "";
+      if (
+        p &&
+        (p.phone ||
+          p.linkedin_url ||
+          p.naukri_url ||
+          p.full_name ||
+          safeVaultBranch ||
+          p.graduation_year ||
+          p.center)
+      ) {
         db.prepare(
           `UPDATE users
            SET phone = CASE WHEN ? != '' THEN ? ELSE phone END,
                linkedin_url = CASE WHEN ? != '' THEN ? ELSE linkedin_url END,
                linkedin_connected = MAX(linkedin_connected, ?),
                naukri_url = CASE WHEN ? != '' THEN ? ELSE naukri_url END,
-               naukri_connected = MAX(naukri_connected, ?)
+               naukri_connected = MAX(naukri_connected, ?),
+               full_name = CASE WHEN ? != '' THEN ? ELSE full_name END,
+               college_branch = CASE WHEN ? != '' THEN ? ELSE college_branch END,
+               graduation_year = CASE WHEN ? != '' THEN ? ELSE graduation_year END,
+               center = CASE WHEN ? != '' THEN ? ELSE center END
            WHERE id = ?`
         ).run(
           p.phone || "",
@@ -420,6 +449,14 @@ export async function POST(request: Request) {
           p.naukri_url || "",
           p.naukri_url || "",
           p.naukri_connected || 0,
+          p.full_name || "",
+          p.full_name || "",
+          safeVaultBranch,
+          safeVaultBranch,
+          p.graduation_year || "",
+          p.graduation_year || "",
+          p.center || "",
+          p.center || "",
           user.id
         );
       }
@@ -650,6 +687,7 @@ export async function POST(request: Request) {
       throw dbErr;
     }
 
+    await setSessionCookie(user.id, user.role);
     await saveServerlessStateOverlay(user.id);
 
     return NextResponse.json({

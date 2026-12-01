@@ -1,10 +1,15 @@
 import fs from "node:fs";
 import { getDb } from "./db";
 import {
+  computeYearsFromDateLines,
+  extractEducationItemsFromLines,
   extractSkillsFromText,
   extractStructuredFieldsFromResume,
   extractTextFromBuffer,
   inferRolesFromSkills,
+  isCorruptedFieldValue,
+  isCorruptedResumeText,
+  normalizeAndDedupeSkills,
 } from "./resume-parser";
 
 export interface LinkedInExperienceItem {
@@ -430,6 +435,7 @@ function parseRichSectionsFromProfileText(
     | "certifications"
     | "skills" = "top";
   let currentExp: LinkedInExperienceItem | null = null;
+  const eduSectionLines: string[] = [];
 
   const pushCert = (rawName: string, credentialId?: string, dateStr?: string) => {
     const clean = rawName
@@ -450,9 +456,19 @@ function parseRichSectionsFromProfileText(
 
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    const lower = ln.toLowerCase();
+    const normHeading = ln
+      .replace(/\([^)]*\)/g, "")
+      .replace(/[:\-–—|]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
 
-    if (/^(professional\s+summary|summary|about|profile\s+summary|career\s+objective|objective)$/i.test(lower)) {
+    if (
+      ln.length <= 65 &&
+      /^(professional\s+summary|summary|about|profile\s+summary|career\s+objective|objective)$/.test(
+        normHeading
+      )
+    ) {
       if (currentExp) {
         experience.push(currentExp);
         currentExp = null;
@@ -460,7 +476,12 @@ function parseRichSectionsFromProfileText(
       section = "summary";
       continue;
     }
-    if (/^(professional\s+experience|work\s+experience|experience|employment\s+history|internship\s+experience|internships?)$/i.test(lower)) {
+    if (
+      ln.length <= 65 &&
+      /^(professional\s+experience|work\s+experience|relevant\s+experience|experience\s+summary|experience|employment\s+history|work\s+history|career\s+history|employment|internship\s+experience|internships?)$/.test(
+        normHeading
+      )
+    ) {
       if (currentExp) {
         experience.push(currentExp);
         currentExp = null;
@@ -468,7 +489,12 @@ function parseRichSectionsFromProfileText(
       section = "experience";
       continue;
     }
-    if (/^(projects?|academic\s+projects?|key\s+projects?|capstone\s+projects?)$/i.test(lower)) {
+    if (
+      ln.length <= 65 &&
+      /^(projects?|academic\s+projects?|key\s+projects?|capstone\s+projects?|selected\s+projects?)$/.test(
+        normHeading
+      )
+    ) {
       if (currentExp) {
         experience.push(currentExp);
         currentExp = null;
@@ -476,7 +502,12 @@ function parseRichSectionsFromProfileText(
       section = "projects";
       continue;
     }
-    if (/^(education|academic\s+background|academics|educational\s+qualifications?)$/i.test(lower)) {
+    if (
+      ln.length <= 65 &&
+      /^(education|academic\s+background|academics|educational\s+qualifications?|academic\s+qualifications?|education\s*(?:&|and)\s*qualifications?|qualifications|academic\s+profile|scholastic\s+record)$/.test(
+        normHeading
+      )
+    ) {
       if (currentExp) {
         experience.push(currentExp);
         currentExp = null;
@@ -484,7 +515,10 @@ function parseRichSectionsFromProfileText(
       section = "education";
       continue;
     }
-    if (/^(certifications?|licenses?\s*(?:&|and)\s*certifications?|credentials?)$/i.test(lower)) {
+    if (
+      ln.length <= 65 &&
+      /^(certifications?|licenses?\s*(?:&|and)\s*certifications?|credentials?)$/.test(normHeading)
+    ) {
       if (currentExp) {
         experience.push(currentExp);
         currentExp = null;
@@ -492,7 +526,12 @@ function parseRichSectionsFromProfileText(
       section = "certifications";
       continue;
     }
-    if (/^(technical\s+skills|skills|top\s+skills|core\s+competencies|declaration|honors?\s*(?:&|and)\s*awards?|languages)$/i.test(lower)) {
+    if (
+      ln.length <= 65 &&
+      /^(technical\s+skills|skills|top\s+skills|core\s+skills|key\s+skills|skills\s*(?:&|and)\s*tools|core\s+competencies|declaration|honors?\s*(?:&|and)\s*awards?|languages)$/.test(
+        normHeading
+      )
+    ) {
       if (currentExp) {
         experience.push(currentExp);
         currentExp = null;
@@ -509,21 +548,7 @@ function parseRichSectionsFromProfileText(
     }
 
     if (section === "education") {
-      if (
-        ln.length >= 6 &&
-        ln.length <= 150 &&
-        /\b(mba|mca|b\.?\s*tech|b\.?\s*e\.?|b\.?\s*com|b\.?\s*sc|m\.?\s*tech|bca|phd|university|college|institute|engineering|diploma)\b/i.test(
-          ln
-        )
-      ) {
-        const parts = ln.split(/\s+—\s+|\s+–\s+|\s+-\s+|\s+\|\s+/);
-        const yearMatch = ln.match(/\b(19|20)\d{2}\b/);
-        education.push({
-          degree: parts[0]?.trim() || ln,
-          school: parts.slice(1).join(", ").trim() || "University / Institute",
-          year: yearMatch?.[0] || formatGradYearClean(fallbackGradYear) || "",
-        });
-      }
+      eduSectionLines.push(ln);
       continue;
     }
 
@@ -548,30 +573,32 @@ function parseRichSectionsFromProfileText(
     }
 
     if (section === "experience") {
-      // Pattern 1: "Role Title | Company Name" or "Role Title — Company Name (2024 – Present)"
+      // Pattern 1: "Role Title | Company Name" or "Role Title — Company Name (2024 – Present)" or "Company - Role"
       const roleSepCompany = ln.match(
-        /^([A-Za-z][A-Za-z0-9 /&,.+#()-]{3,60}?)\s+(?:\||—|–|\bat\b)\s+([A-Z][A-Za-z0-9 &.,'()-]{2,65})$/
+        /^([A-Za-z][A-Za-z0-9 /&,.+#()-]{3,65}?)\s+(?:\||—|–|-|\bat\b)\s+([A-Z][A-Za-z0-9 &.,'()-]{2,70})$/
       );
+      const roleWordRe =
+        /\b(developer|engineer|admin|administrator|analyst|consultant|scientist|intern|trainee|lead|specialist|associate|manager|architect|designer|tester|sdet|sde|devops|sre|scrum\s+master)\b/i;
       if (
         roleSepCompany &&
         !/^company\s*\|\s*client/i.test(ln) &&
-        /\b(developer|engineer|admin|administrator|analyst|consultant|scientist|intern|trainee|lead|specialist|associate|manager|architect)\b/i.test(
-          `${roleSepCompany[1]} ${roleSepCompany[2]}`
-        )
+        roleWordRe.test(`${roleSepCompany[1]} ${roleSepCompany[2]}`)
       ) {
         if (currentExp) experience.push(currentExp);
+        const rawLeft = roleSepCompany[1].trim();
         const rawRight = roleSepCompany[2].trim();
         const inlineDur = rawRight.match(/\(([^)]*(?:19|20)\d{2}[^)]*)\)$/);
-        const cleanComp = rawRight.replace(/\s*\([^)]*(?:19|20)\d{2}[^)]*\)\s*$/, "").trim();
+        const cleanRight = rawRight.replace(/\s*\([^)]*(?:19|20)\d{2}[^)]*\)\s*$/, "").trim();
         const nextLn = lines[i + 1] || "";
         const durMatch =
           inlineDur?.[1] ||
           nextLn.match(
-            /\b(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+)?(?:19|20)\d{2}\s*[-–—to]+\s*(?:Present|Current|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+)?(?:19|20)\d{2})/i
+            /\b(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)\s*(?:Present|Current|Now|Ongoing|Till\s*Date|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2})/i
           )?.[0];
+        const leftIsRole = roleWordRe.test(rawLeft);
         currentExp = {
-          title: roleSepCompany[1].trim(),
-          company: cleanComp,
+          title: leftIsRole ? rawLeft : cleanRight,
+          company: leftIsRole ? cleanRight : rawLeft,
           duration: durMatch || "Full-time",
           location: location || "India",
           highlights: [],
@@ -597,14 +624,21 @@ function parseRichSectionsFromProfileText(
         continue;
       }
 
-      // Pattern 3: LinkedIn PDF style date range line
+      // Pattern 3: LinkedIn PDF / multi-line style date range line (handles 1st, 2nd, 3rd... jobs!)
       const dateRangeOnly = ln.match(
-        /^((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{4}\s*[-–—]\s*(?:Present|Current|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{4}))/i
+        /^((?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)\s*(?:Present|Current|Now|Ongoing|Till\s*Date|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}))/i
       );
-      if (dateRangeOnly && !currentExp && i >= 2) {
+      if (dateRangeOnly && i >= 2) {
+        // Avoid duplicating if the previous line already set this duration on currentExp
+        if (currentExp && currentExp.duration === dateRangeOnly[1]) {
+          continue;
+        }
+        if (currentExp) experience.push(currentExp);
+        const candTitle = lines[i - 2].slice(0, 70);
+        const candCompany = lines[i - 1].slice(0, 70);
         currentExp = {
-          title: lines[i - 2].slice(0, 70),
-          company: lines[i - 1].slice(0, 70),
+          title: candTitle,
+          company: candCompany,
           duration: dateRangeOnly[1],
           location: location || "India",
           highlights: [],
@@ -625,6 +659,15 @@ function parseRichSectionsFromProfileText(
 
   if (currentExp) {
     experience.push(currentExp);
+  }
+
+  const parsedEduItems = extractEducationItemsFromLines(lines, eduSectionLines);
+  for (const item of parsedEduItems) {
+    education.push({
+      degree: item.degree,
+      school: item.school || "University / Institute",
+      year: item.year || formatGradYearClean(fallbackGradYear) || "",
+    });
   }
 
   // Scan whole text for explicit industry certifications (e.g. "AWS Certified Cloud Practitioner")
@@ -755,25 +798,30 @@ function assembleLinkedInRecord(params: {
   const existingRoles = parseSafeJsonArray(row.target_roles_json);
 
   // When uploading a resume/LinkedIn PDF directly with detected skills, REPLACE stale skills cleanly
-  const mergedSkills = (
+  const mergedSkills = normalizeAndDedupeSkills(
     livePayload?.topSkills && livePayload.topSkills.length > 0
-      ? Array.from(new Set([...livePayload.topSkills, ...extractedSkills]))
+      ? [...livePayload.topSkills, ...extractedSkills]
       : isDirectUpload && extractedSkills.length > 0
         ? extractedSkills
         : extractedSkills.length > 0
-          ? Array.from(new Set([...extractedSkills, ...existingSkills]))
+          ? [...extractedSkills, ...existingSkills]
           : dirProfile?.topSkills && dirProfile.topSkills.length > 0
             ? dirProfile.topSkills
             : existingSkills
   ).slice(0, 28);
 
-  const headlineHint =
-    livePayload?.headline ||
-    parsedSections.headline ||
-    structuredFields.headline ||
-    dirProfile?.headline ||
-    String(row.current_designation || "") ||
-    String(row.headline || "");
+  const headlineHint = [
+    livePayload?.headline,
+    parsedSections.headline,
+    structuredFields.headline,
+    structuredFields.currentDesignation,
+    parsedSections.experience[0]?.title,
+    dirProfile?.headline,
+    String(row.current_designation || ""),
+    String(row.headline || ""),
+  ]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .join(" | ");
 
   const inferredRoles =
     mergedSkills.length > 0 || headlineHint
@@ -828,31 +876,41 @@ function assembleLinkedInRecord(params: {
           ? dirProfile.experience
           : buildExplicitProfileExperience(row, structuredFields.projects);
 
-  const fallbackBranch = String(row.college_branch || "").trim();
+  const rawFallbackBranch = String(row.college_branch || "").trim();
+  const fallbackBranch = isCorruptedFieldValue(rawFallbackBranch) ? "" : rawFallbackBranch;
+  const structuredEducationItems: LinkedInEducationItem[] = structuredFields.educationItems.map(
+    (item) => ({
+      degree: item.degree,
+      school: item.school || "University / Institute",
+      year: item.year || formatGradYearClean(gradYearStr) || "",
+    })
+  );
   const education: LinkedInEducationItem[] =
     livePayload?.education && livePayload.education.length > 0
       ? livePayload.education
       : parsedSections.education.length > 0
         ? parsedSections.education
-        : dirProfile?.education && dirProfile.education.length > 0
-          ? dirProfile.education
-          : structuredFields.education
-            ? [
-                {
-                  degree: structuredFields.education,
-                  school: "University / Institute",
-                  year: formatGradYearClean(gradYearStr),
-                },
-              ]
-            : fallbackBranch
+        : structuredEducationItems.length > 0
+          ? structuredEducationItems
+          : dirProfile?.education && dirProfile.education.length > 0
+            ? dirProfile.education
+            : structuredFields.education
               ? [
                   {
-                    degree: fallbackBranch,
+                    degree: structuredFields.education,
                     school: "University / Institute",
-                    year: formatGradYearClean(gradYearStr),
+                    year: structuredFields.graduationYear || formatGradYearClean(gradYearStr),
                   },
                 ]
-              : [];
+              : fallbackBranch
+                ? [
+                    {
+                      degree: fallbackBranch,
+                      school: "University / Institute",
+                      year: formatGradYearClean(gradYearStr),
+                    },
+                  ]
+                : [];
 
   // Certifications: strictly 0 (`[]`) when user has none in LinkedIn / Resume / verified directory handle!
   const certifications: LinkedInCertificationItem[] =
@@ -864,20 +922,29 @@ function assembleLinkedInRecord(params: {
           ? dirProfile.certifications
           : [];
 
-  // Truthful totalExperience: never fabricate "7+ Years" on a passout student!
+  // Truthful totalExperience: never fabricate "7+ Years" on a passout student,
+  // and never downgrade an experienced candidate (e.g. 7+ Years) to 3+ Years or Fresher!
+  const parsedExpSpanYears =
+    experience.length > 0
+      ? computeYearsFromDateLines(experience.map((e) => e.duration || ""))
+      : 0;
   let resolvedTotalExperience = "";
   if (livePayload?.totalExperience) {
     resolvedTotalExperience = livePayload.totalExperience;
   } else if (dirProfile?.totalExperience) {
     resolvedTotalExperience = dirProfile.totalExperience;
   } else if (structuredFields.totalYearsExperience) {
-    resolvedTotalExperience = `${structuredFields.totalYearsExperience} Experience`;
-  } else if (candidateTrack === "working_professional" && explicitYears) {
+    resolvedTotalExperience = /experience|exp/i.test(structuredFields.totalYearsExperience)
+      ? structuredFields.totalYearsExperience
+      : `${structuredFields.totalYearsExperience} Experience`;
+  } else if (parsedExpSpanYears >= 1.5) {
+    resolvedTotalExperience = `${Math.floor(parsedExpSpanYears)}+ Years Experience`;
+  } else if (explicitYears) {
     resolvedTotalExperience = /experience|exp/i.test(explicitYears)
       ? explicitYears
       : `${explicitYears} Experience`;
   } else if (candidateTrack === "student_passout") {
-    const cleanYr = formatGradYearClean(gradYearStr);
+    const cleanYr = formatGradYearClean(structuredFields.graduationYear || gradYearStr);
     resolvedTotalExperience = cleanYr
       ? `Class of ${cleanYr} · Fresher`
       : "Graduating Student / Fresher";
@@ -927,6 +994,78 @@ function assembleLinkedInRecord(params: {
   };
 
   return { record, inferredRoles };
+}
+
+function readBestResumeTextForUser(
+  db: ReturnType<typeof getDb>,
+  row: Record<string, unknown>,
+  userId: number,
+  handle: string
+): string {
+  const filename = String(row.resume_filename || "resume.pdf");
+  const fullName = String(row.full_name || "");
+  const email = String(row.email || "");
+
+  // 1. Try local disk resume_path first
+  const resumePath = String(row.resume_path || "");
+  if (resumePath && fs.existsSync(resumePath)) {
+    try {
+      const buf = fs.readFileSync(resumePath);
+      const freshText = extractTextFromBuffer(buf, filename);
+      if (
+        freshText.length > 40 &&
+        !isCorruptedResumeText(freshText) &&
+        doesResumeMatchStudentIdentity(freshText, fullName, email, handle)
+      ) {
+        db.prepare("UPDATE student_profiles SET resume_text = ? WHERE user_id = ?").run(
+          freshText.slice(0, 20000),
+          userId
+        );
+        return freshText;
+      }
+    } catch {
+      // ignore disk read errors
+    }
+  }
+
+  // 2. Try binary resume_blob in SQLite (works across serverless cold containers!)
+  try {
+    const blobRow = db
+      .prepare("SELECT resume_blob FROM student_profiles WHERE user_id = ? LIMIT 1")
+      .get(userId) as { resume_blob?: Uint8Array | Buffer | null } | undefined;
+    if (blobRow?.resume_blob && blobRow.resume_blob.byteLength > 20) {
+      const buf = Buffer.from(blobRow.resume_blob);
+      const freshText = extractTextFromBuffer(buf, filename);
+      if (
+        freshText.length > 40 &&
+        !isCorruptedResumeText(freshText) &&
+        doesResumeMatchStudentIdentity(freshText, fullName, email, handle)
+      ) {
+        db.prepare("UPDATE student_profiles SET resume_text = ? WHERE user_id = ?").run(
+          freshText.slice(0, 20000),
+          userId
+        );
+        return freshText;
+      }
+    }
+  } catch {
+    // resume_blob column may not exist on older schemas
+  }
+
+  // 3. Fall back to stored resume_text only if it is NOT corrupted ZIP/binary garbage
+  const storedResume = String(row.resume_text || "");
+  if (storedResume && isCorruptedResumeText(storedResume)) {
+    db.prepare("UPDATE student_profiles SET resume_text = '' WHERE user_id = ?").run(userId);
+    return "";
+  }
+  if (
+    storedResume.length > 40 &&
+    doesResumeMatchStudentIdentity(storedResume, fullName, email, handle)
+  ) {
+    return storedResume;
+  }
+
+  return "";
 }
 
 export async function syncLinkedInProfileForStudent(
@@ -982,48 +1121,38 @@ export async function syncLinkedInProfileForStudent(
   } else if (options?.livePayload) {
     syncMethod = "linkedin_live_tab";
   } else {
-    let candidateResumeText = "";
-    const resumePath = String(row.resume_path || "");
-    if (resumePath && fs.existsSync(resumePath)) {
-      try {
-        const buf = fs.readFileSync(resumePath);
-        const freshText = extractTextFromBuffer(buf, String(row.resume_filename || "resume.pdf"));
-        if (
-          freshText.length > 40 &&
-          doesResumeMatchStudentIdentity(
-            freshText,
-            String(row.full_name || ""),
-            String(row.email || ""),
-            handle
-          )
-        ) {
-          candidateResumeText = freshText;
-          db.prepare("UPDATE student_profiles SET resume_text = ? WHERE user_id = ?").run(
-            freshText,
-            userId
-          );
-        }
-      } catch {
-        // ignore
-      }
-    }
-    if (!candidateResumeText) {
-      const storedResume = String(row.resume_text || "");
-      if (
-        doesResumeMatchStudentIdentity(
-          storedResume,
-          String(row.full_name || ""),
-          String(row.email || ""),
-          handle
-        )
-      ) {
-        candidateResumeText = storedResume;
-      }
-    }
+    const candidateResumeText = readBestResumeTextForUser(db, row, userId, handle);
     if (candidateResumeText) {
       sourceText = candidateResumeText;
       syncMethod = "linkedin_resume_sync";
     }
+  }
+
+  // Self-heal corrupted college_branch (e.g. bEe$2mfY from legacy .docx parsing)
+  // and update education/graduation_year from newly uploaded resume / LinkedIn PDF
+  const isDirectUploadSync =
+    syncMethod === "linkedin_pdf_export" || syncMethod === "linkedin_pasted_profile";
+  const structuredFromSource = extractStructuredFieldsFromResume(sourceText);
+  const existingBranch = String(row.college_branch || "").trim();
+  if (
+    isCorruptedFieldValue(existingBranch) ||
+    (!existingBranch && structuredFromSource.education) ||
+    (isDirectUploadSync && structuredFromSource.education)
+  ) {
+    const healedBranch = structuredFromSource.education || "";
+    db.prepare("UPDATE users SET college_branch = ? WHERE id = ?").run(healedBranch, userId);
+    row.college_branch = healedBranch;
+  }
+  const existingGradYear = String(row.graduation_year || "").trim();
+  if (
+    structuredFromSource.graduationYear &&
+    (!existingGradYear || isDirectUploadSync)
+  ) {
+    db.prepare("UPDATE users SET graduation_year = ? WHERE id = ?").run(
+      structuredFromSource.graduationYear,
+      userId
+    );
+    row.graduation_year = structuredFromSource.graduationYear;
   }
 
   const publicMeta = publicUrl ? await tryFetchPublicLinkedInMeta(publicUrl) : {};
@@ -1037,10 +1166,33 @@ export async function syncLinkedInProfileForStudent(
     syncMethod,
   });
 
+  // Extract concise years_of_experience (e.g. "7+ Years" or "7.5 Years") from structured source or record.totalExperience
+  const totalExpYearsMatch = record.totalExperience.match(/(\d{1,2}(?:\.\d{1,2})?\+?\s*Years?)/i);
+  const resolvedYearsOfExp =
+    structuredFromSource.totalYearsExperience ||
+    (totalExpYearsMatch?.[1] ? totalExpYearsMatch[1].trim() : "");
+  const resolvedYearsNumeric = resolvedYearsOfExp ? parseFloat(resolvedYearsOfExp) : 0;
+  const shouldPromoteToWorkingProf =
+    Number.isFinite(resolvedYearsNumeric) && resolvedYearsNumeric >= 2;
+
+  const topExp = record.experience[0];
+  const isSyntheticProjectExp =
+    topExp && /academic\s*&\s*engineering\s*capstone/i.test(topExp.title);
+  const resolvedCurrentCompany =
+    structuredFromSource.currentCompany ||
+    (!isSyntheticProjectExp ? topExp?.company || "" : "");
+  const resolvedCurrentDesignation =
+    structuredFromSource.currentDesignation ||
+    (!isSyntheticProjectExp ? topExp?.title || "" : "");
+
   db.prepare(
     `UPDATE student_profiles
-     SET headline = ?,
+     SET candidate_track = CASE WHEN ? = 1 THEN 'working_professional' ELSE candidate_track END,
+         headline = ?,
          experience_level = CASE WHEN ? != '' THEN ? ELSE experience_level END,
+         years_of_experience = CASE WHEN ? != '' THEN ? ELSE years_of_experience END,
+         current_company = CASE WHEN ? != '' THEN ? ELSE current_company END,
+         current_designation = CASE WHEN ? != '' THEN ? ELSE current_designation END,
          skills_json = ?,
          target_roles_json = ?,
          linkedin_profile_json = ?,
@@ -1048,9 +1200,16 @@ export async function syncLinkedInProfileForStudent(
          updated_at = datetime('now')
      WHERE user_id = ?`
   ).run(
+    shouldPromoteToWorkingProf ? 1 : 0,
     record.headline,
     record.totalExperience,
     record.totalExperience,
+    resolvedYearsOfExp,
+    resolvedYearsOfExp,
+    resolvedCurrentCompany,
+    resolvedCurrentCompany,
+    resolvedCurrentDesignation,
+    resolvedCurrentDesignation,
     JSON.stringify(record.topSkills),
     JSON.stringify(inferredRoles),
     JSON.stringify(record),
@@ -1059,6 +1218,112 @@ export async function syncLinkedInProfileForStudent(
   );
 
   return record;
+}
+
+/**
+ * Keeps `linkedin_profile_json` immediately synchronized with manual profile edits
+ * (Edit Profile & Resume / Save Persona Profile / Track Switcher) so `My Profile`
+ * never displays stale headline, skills, education, or experience after saving.
+ */
+export function syncStoredLinkedInProfileWithEdits(userId: number): LinkedInProfileRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT u.full_name, u.email, u.college_branch, u.graduation_year, u.center, u.linkedin_url,
+              p.candidate_track, p.headline, p.skills_json, p.target_roles_json, p.experience_level,
+              p.years_of_experience, p.current_company, p.current_designation,
+              p.cgpa, p.internship_summary, p.academic_projects_json,
+              p.linkedin_profile_json, p.linkedin_synced_at
+       FROM users u
+       LEFT JOIN student_profiles p ON p.user_id = u.id
+       WHERE u.id = ?`
+    )
+    .get(userId) as Record<string, unknown> | undefined;
+
+  if (!row) return null;
+
+  const existing = parseStoredLinkedInProfile(row.linkedin_profile_json);
+  const { publicUrl, handle } = sanitizeLinkedInUrl(String(row.linkedin_url || ""));
+  const candidateTrack = String(row.candidate_track || "student_passout");
+  const gradYearStr = String(row.graduation_year || "");
+  const cleanGrad = formatGradYearClean(gradYearStr);
+  const explicitYears = String(row.years_of_experience || "").trim();
+  const rawBranch = String(row.college_branch || "").trim();
+  const cleanBranch = isCorruptedFieldValue(rawBranch) ? "" : rawBranch;
+
+  const normalizedSkills = normalizeAndDedupeSkills(parseSafeJsonArray(row.skills_json)).slice(0, 28);
+  const targetRoles = parseSafeJsonArray(row.target_roles_json);
+  const currentHeadline = String(row.headline || "").trim();
+  const currentFullName = String(row.full_name || "").trim();
+
+  let totalExperience = existing.totalExperience;
+  if (candidateTrack === "student_passout" && !explicitYears) {
+    totalExperience = cleanGrad ? `Class of ${cleanGrad} · Fresher` : "Graduating Student / Fresher";
+  } else if (explicitYears) {
+    totalExperience = /experience|exp/i.test(explicitYears)
+      ? explicitYears
+      : `${explicitYears} Experience`;
+  } else if (String(row.experience_level || "").trim()) {
+    totalExperience = String(row.experience_level).trim();
+  }
+
+  const updatedEducation: LinkedInEducationItem[] = cleanBranch
+    ? [
+        {
+          degree: cleanBranch,
+          school: existing.education[0]?.school || "University / Institute",
+          year: cleanGrad || existing.education[0]?.year || "",
+        },
+        ...existing.education.slice(1).filter((ed) => !isCorruptedFieldValue(ed.degree)),
+      ]
+    : existing.education.filter((ed) => !isCorruptedFieldValue(ed.degree));
+
+  const currentCompany = String(row.current_company || "").trim();
+  const currentDesignation = String(row.current_designation || "").trim();
+  let updatedExperience = existing.experience;
+  if (currentCompany || currentDesignation) {
+    const topItem: LinkedInExperienceItem = {
+      title: currentDesignation || existing.experience[0]?.title || "Software Engineer",
+      company: currentCompany || existing.experience[0]?.company || "Enterprise Engineering",
+      duration: explicitYears ? `${explicitYears} · Full-time` : existing.experience[0]?.duration || "Present · Full-time",
+      location: existing.experience[0]?.location || (row.center ? `${String(row.center)}, India` : "India"),
+      highlights: existing.experience[0]?.highlights || [],
+    };
+    updatedExperience = [topItem, ...existing.experience.slice(1)];
+  } else if (updatedExperience.length === 0) {
+    updatedExperience = buildExplicitProfileExperience(row, []);
+  }
+
+  const nowIso = new Date().toISOString();
+  const updated: LinkedInProfileRecord = {
+    ...existing,
+    synced: true,
+    handle: handle || existing.handle || currentFullName.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+    publicUrl: publicUrl || existing.publicUrl || "",
+    fullName: currentFullName || existing.fullName || "Candidate",
+    headline: currentHeadline || existing.headline || "",
+    totalExperience,
+    location:
+      row.center && String(row.center).trim()
+        ? `${String(row.center).trim()}, India`
+        : existing.location || "India",
+    openToRoles: targetRoles.length > 0 ? targetRoles : existing.openToRoles,
+    topSkills: normalizedSkills.length > 0 ? normalizedSkills : existing.topSkills,
+    education: updatedEducation,
+    experience: updatedExperience,
+    syncedAt: existing.syncedAt || nowIso,
+  };
+
+  db.prepare(
+    `UPDATE student_profiles
+     SET skills_json = ?,
+         linkedin_profile_json = ?,
+         linkedin_synced_at = CASE WHEN linkedin_synced_at = '' THEN ? ELSE linkedin_synced_at END,
+         updated_at = datetime('now')
+     WHERE user_id = ?`
+  ).run(JSON.stringify(updated.topSkills), JSON.stringify(updated), nowIso, userId);
+
+  return updated;
 }
 
 export function ensureLinkedInProfileSync(userId: number): LinkedInProfileRecord {
@@ -1080,6 +1345,13 @@ export function ensureLinkedInProfileSync(userId: number): LinkedInProfileRecord
   if (!row) return { ...EMPTY_LINKEDIN_PROFILE };
 
   const existing = parseStoredLinkedInProfile(row.linkedin_profile_json);
+  const rawBranch = String(row.college_branch || "").trim();
+  const rawResumeText = String(row.resume_text || "");
+  const hasCorruptedData =
+    isCorruptedFieldValue(rawBranch) ||
+    isCorruptedResumeText(rawResumeText) ||
+    existing.education.some((ed) => isCorruptedFieldValue(ed.degree));
+
   const hasLegacySyntheticItems =
     existing.experience.some(
       (e) =>
@@ -1091,8 +1363,8 @@ export function ensureLinkedInProfileSync(userId: number): LinkedInProfileRecord
       /Verified Skill Credential|Placement Readiness Certification/i.test(`${c.issuer} ${c.name}`)
     );
 
-  // Return stored synced record immediately (including legitimate 0-cert / 0-exp profiles!) unless legacy synthetic data is detected
-  if (existing.synced && existing.headline && !hasLegacySyntheticItems) {
+  // Return stored synced record immediately unless legacy synthetic data or corrupted .docx data is detected
+  if (existing.synced && existing.headline && !hasLegacySyntheticItems && !hasCorruptedData) {
     return existing;
   }
 
@@ -1104,43 +1376,13 @@ export function ensureLinkedInProfileSync(userId: number): LinkedInProfileRecord
     );
   }
 
-  let sourceText = "";
-  const resumePath = String(row.resume_path || "");
-  if (resumePath && fs.existsSync(resumePath)) {
-    try {
-      const buf = fs.readFileSync(resumePath);
-      const diskText = extractTextFromBuffer(buf, String(row.resume_filename || "resume.pdf"));
-      if (
-        diskText.length > 40 &&
-        doesResumeMatchStudentIdentity(
-          diskText,
-          String(row.full_name || ""),
-          String(row.email || ""),
-          handle
-        )
-      ) {
-        sourceText = diskText;
-        db.prepare("UPDATE student_profiles SET resume_text = ? WHERE user_id = ?").run(
-          diskText,
-          userId
-        );
-      }
-    } catch {
-      // ignore
-    }
-  }
-  if (!sourceText) {
-    const storedResumeText = String(row.resume_text || "");
-    if (
-      doesResumeMatchStudentIdentity(
-        storedResumeText,
-        String(row.full_name || ""),
-        String(row.email || ""),
-        handle
-      )
-    ) {
-      sourceText = storedResumeText;
-    }
+  const sourceText = readBestResumeTextForUser(db, row, userId, handle);
+  const structuredFromSource = extractStructuredFieldsFromResume(sourceText);
+
+  if (isCorruptedFieldValue(rawBranch) || (!rawBranch && structuredFromSource.education)) {
+    const healedBranch = structuredFromSource.education || "";
+    db.prepare("UPDATE users SET college_branch = ? WHERE id = ?").run(healedBranch, userId);
+    row.college_branch = healedBranch;
   }
 
   const { record, inferredRoles } = assembleLinkedInRecord({
@@ -1158,13 +1400,14 @@ export function ensureLinkedInProfileSync(userId: number): LinkedInProfileRecord
   db.prepare("INSERT OR IGNORE INTO student_profiles (user_id) VALUES (?)").run(userId);
   db.prepare(
     `UPDATE student_profiles
-     SET headline = CASE WHEN headline = '' OR headline LIKE '%Job Seeker%' THEN ? ELSE headline END,
+     SET headline = CASE WHEN headline = '' OR headline LIKE '%Job Seeker%' OR ? = 1 THEN ? ELSE headline END,
          skills_json = ?,
          target_roles_json = ?,
          linkedin_profile_json = ?,
          linkedin_synced_at = ?
      WHERE user_id = ?`
   ).run(
+    hasCorruptedData ? 1 : 0,
     record.headline,
     JSON.stringify(record.topSkills),
     JSON.stringify(rolesToSave),

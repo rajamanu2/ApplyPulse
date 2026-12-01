@@ -458,6 +458,7 @@ export function StudentPortal({
   const [formState, setFormState] = useState({
     headline: profile.headline,
     phone: profile.phone,
+    center: user.center || "",
     linkedin_url: profile.linkedin_url,
     linkedin_connected: profile.linkedin_connected,
     naukri_url: profile.naukri_url,
@@ -478,11 +479,38 @@ export function StudentPortal({
     email_body_template: profile.email_body_template,
   });
 
+  const [targetRolesDraft, setTargetRolesDraft] = useState(() =>
+    profile.target_roles.join(", ")
+  );
+  const [preferredLocationsDraft, setPreferredLocationsDraft] = useState(() =>
+    profile.preferred_locations.join(", ")
+  );
   const [newSkill, setNewSkill] = useState("");
   const [newRole, setNewRole] = useState("");
   const [newLocation, setNewLocation] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
   const [switchingTrack, setSwitchingTrack] = useState(false);
+
+  const formStateDirtyRef = useRef(false);
+  const personaDirtyRef = useRef(false);
+
+  const parseCommaList = (raw: string) =>
+    Array.from(
+      new Set(
+        raw
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+    );
+
+  const updateFormField = <K extends keyof typeof formState>(
+    key: K,
+    value: (typeof formState)[K]
+  ) => {
+    formStateDirtyRef.current = true;
+    setFormState((prev) => ({ ...prev, [key]: value }));
+  };
 
   const inferInitialTrack = (): "student_passout" | "working_professional" => {
     if (
@@ -524,7 +552,7 @@ export function StudentPortal({
       inferInitialTrack() === "working_professional"
         ? profile.years_of_experience ||
           profile.linkedin_profile?.totalExperience ||
-          (/years/i.test(profile.experience_level || "") ? profile.experience_level : "3+ Years")
+          (/years/i.test(profile.experience_level || "") ? profile.experience_level : "")
         : profile.years_of_experience || "",
     current_company:
       profile.current_company || profile.linkedin_profile?.experience?.[0]?.company || "",
@@ -534,6 +562,14 @@ export function StudentPortal({
     min_salary: profile.min_salary || "",
     notice_period: profile.notice_period || "30 Days",
   }));
+
+  const updatePersonaField = <K extends keyof typeof personaForm>(
+    key: K,
+    value: (typeof personaForm)[K]
+  ) => {
+    personaDirtyRef.current = true;
+    setPersonaForm((prev) => ({ ...prev, [key]: value }));
+  };
   const [showAutoFillPreview, setShowAutoFillPreview] = useState(false);
   const [previewFormFields, setPreviewFormFields] = useState({
     name: "",
@@ -555,10 +591,12 @@ export function StudentPortal({
   }, [activeTab]);
 
   useEffect(() => {
+    if (formStateDirtyRef.current) return;
     setFormState((prev) => ({
       ...prev,
       headline: profile.headline,
       phone: profile.phone,
+      center: user.center || "",
       linkedin_url: profile.linkedin_url,
       linkedin_connected: profile.linkedin_connected,
       naukri_url: profile.naukri_url,
@@ -577,7 +615,9 @@ export function StudentPortal({
       email_subject_template: profile.email_subject_template,
       email_body_template: profile.email_body_template,
     }));
-  }, [profile, user.email]);
+    setTargetRolesDraft(profile.target_roles.join(", "));
+    setPreferredLocationsDraft(profile.preferred_locations.join(", "));
+  }, [profile, user.email, user.center]);
 
   const initialVaultChecked = useRef(false);
 
@@ -663,7 +703,7 @@ export function StudentPortal({
     [user?.email, profile.resume_filename, profile.resume_text, notify]
   );
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (forceSyncForms = false) => {
     const applyAtsPayload = (atsData: Record<string, unknown> | null | undefined) => {
       if (!atsData || typeof atsData.overallScore !== "number") return;
       const missingArr: string[] = Array.isArray(atsData.missingCriticalKeywords)
@@ -778,54 +818,69 @@ export function StudentPortal({
       if (rawResume) {
         setResumeTextExcerpt(rawResume.slice(0, 6000));
       }
+      if (!forceSyncForms && personaDirtyRef.current) {
+        return;
+      }
+      if (forceSyncForms) {
+        personaDirtyRef.current = false;
+      }
       const pObj = profData?.profile || profData;
       const apiTrack = profData?.candidate_track ?? pObj?.candidate_track;
-      if (apiTrack === "student_passout" || apiTrack === "working_professional") {
-        setPersonaForm((prev) => ({
-          ...prev,
-          candidate_track: apiTrack,
-          graduation_year:
-            String(pObj?.graduation_year ?? prev.graduation_year ?? "2026") || "2026",
-          college_branch:
-            String(pObj?.college_branch ?? prev.college_branch ?? "") || prev.college_branch,
-          cgpa: String(profData?.cgpa ?? pObj?.cgpa ?? prev.cgpa ?? ""),
-          active_backlogs:
-            typeof (profData?.active_backlogs ?? pObj?.active_backlogs) === "number"
-              ? Number(profData?.active_backlogs ?? pObj?.active_backlogs)
-              : prev.active_backlogs,
-          academic_projects_text: Array.isArray(
-            profData?.academic_projects ?? pObj?.academic_projects
-          )
-            ? (profData?.academic_projects ?? pObj?.academic_projects).join("\n")
-            : prev.academic_projects_text,
-          internship_summary: String(
-            profData?.internship_summary ?? pObj?.internship_summary ?? prev.internship_summary ?? ""
-          ),
-          years_of_experience:
-            String(
-              profData?.years_of_experience ??
-                pObj?.years_of_experience ??
-                prev.years_of_experience ??
-                ""
-            ) || prev.years_of_experience,
-          current_company: String(
-            profData?.current_company ?? pObj?.current_company ?? prev.current_company ?? ""
-          ),
-          current_designation: String(
-            profData?.current_designation ??
-              pObj?.current_designation ??
-              prev.current_designation ??
-              ""
-          ),
-          current_ctc: String(
-            profData?.current_ctc ?? pObj?.current_ctc ?? prev.current_ctc ?? ""
-          ),
-          min_salary: String(pObj?.min_salary ?? prev.min_salary ?? ""),
-          notice_period:
-            String(profData?.notice_period ?? pObj?.notice_period ?? prev.notice_period ?? "") ||
-            "30 Days",
-        }));
-      }
+      const resolvedTrack =
+        apiTrack === "student_passout" || apiTrack === "working_professional"
+          ? apiTrack
+          : undefined;
+      const resolvedGradYear = profData?.graduation_year ?? pObj?.graduation_year;
+      const resolvedBranch = profData?.college_branch ?? pObj?.college_branch;
+      const resolvedYears = profData?.years_of_experience ?? pObj?.years_of_experience;
+      const resolvedMinSalary = profData?.min_salary ?? pObj?.min_salary;
+      setPersonaForm((prev) => ({
+        ...prev,
+        candidate_track: resolvedTrack ?? prev.candidate_track,
+        graduation_year:
+          resolvedGradYear !== undefined && String(resolvedGradYear).trim() !== ""
+            ? String(resolvedGradYear)
+            : prev.graduation_year || "2026",
+        college_branch:
+          resolvedBranch !== undefined ? String(resolvedBranch || "") : prev.college_branch,
+        cgpa:
+          (profData?.cgpa ?? pObj?.cgpa) !== undefined
+            ? String(profData?.cgpa ?? pObj?.cgpa ?? "")
+            : prev.cgpa,
+        active_backlogs:
+          typeof (profData?.active_backlogs ?? pObj?.active_backlogs) === "number"
+            ? Number(profData?.active_backlogs ?? pObj?.active_backlogs)
+            : prev.active_backlogs,
+        academic_projects_text: Array.isArray(
+          profData?.academic_projects ?? pObj?.academic_projects
+        )
+          ? (profData?.academic_projects ?? pObj?.academic_projects).join("\n")
+          : prev.academic_projects_text,
+        internship_summary:
+          (profData?.internship_summary ?? pObj?.internship_summary) !== undefined
+            ? String(profData?.internship_summary ?? pObj?.internship_summary ?? "")
+            : prev.internship_summary,
+        years_of_experience:
+          resolvedYears !== undefined ? String(resolvedYears ?? "") : prev.years_of_experience,
+        current_company:
+          (profData?.current_company ?? pObj?.current_company) !== undefined
+            ? String(profData?.current_company ?? pObj?.current_company ?? "")
+            : prev.current_company,
+        current_designation:
+          (profData?.current_designation ?? pObj?.current_designation) !== undefined
+            ? String(profData?.current_designation ?? pObj?.current_designation ?? "")
+            : prev.current_designation,
+        current_ctc:
+          (profData?.current_ctc ?? pObj?.current_ctc) !== undefined
+            ? String(profData?.current_ctc ?? pObj?.current_ctc ?? "")
+            : prev.current_ctc,
+        min_salary:
+          resolvedMinSalary !== undefined ? String(resolvedMinSalary ?? "") : prev.min_salary,
+        notice_period:
+          (profData?.notice_period ?? pObj?.notice_period) !== undefined
+            ? String(profData?.notice_period ?? pObj?.notice_period ?? "") || "30 Days"
+            : prev.notice_period || "30 Days",
+      }));
     };
 
     // 1. Primary Fast-Path: Single Warm-Container Request (/api/student/bootstrap)
@@ -1387,7 +1442,11 @@ export function StudentPortal({
     }
   }
 
-  async function saveProfilePatch(patch: Record<string, unknown>, silent = false) {
+  async function saveProfilePatch(
+    patch: Record<string, unknown>,
+    silent = false,
+    syncForms = false
+  ) {
     setSavingProfile(true);
     try {
       const res = await fetch("/api/student/profile", {
@@ -1397,8 +1456,12 @@ export function StudentPortal({
       });
       if (res.ok) {
         if (!silent) notify("Settings saved!", "success");
+        if (syncForms) {
+          formStateDirtyRef.current = false;
+          personaDirtyRef.current = false;
+        }
         await onRefreshSession();
-        await loadData();
+        await loadData(syncForms);
         void backupVaultToBrowser();
         return true;
       }
@@ -1414,7 +1477,19 @@ export function StudentPortal({
   ) {
     if (switchingTrack) return;
     setSwitchingTrack(true);
-    setPersonaForm((prev) => ({ ...prev, candidate_track: nextTrack }));
+    const resolvedYears =
+      personaForm.years_of_experience.trim() ||
+      profile.years_of_experience?.trim() ||
+      profile.linkedin_profile?.totalExperience?.trim() ||
+      "";
+    setPersonaForm((prev) => ({
+      ...prev,
+      candidate_track: nextTrack,
+      years_of_experience:
+        nextTrack === "working_professional" && !prev.years_of_experience.trim() && resolvedYears
+          ? resolvedYears
+          : prev.years_of_experience,
+    }));
     if (nextTrack === "student_passout") {
       setQuotaUpgradeBanner(null);
     }
@@ -1422,18 +1497,22 @@ export function StudentPortal({
       const nextExpLevel =
         nextTrack === "student_passout"
           ? "Graduating Student / Fresher"
-          : personaForm.years_of_experience
-            ? personaForm.current_designation
-              ? `${personaForm.years_of_experience} (${personaForm.current_designation})`
-              : personaForm.years_of_experience
+          : resolvedYears
+            ? personaForm.current_designation.trim()
+              ? `${resolvedYears} (${personaForm.current_designation.trim()})`
+              : resolvedYears
             : profile.experience_level && !/fresher|student/i.test(profile.experience_level)
               ? profile.experience_level
-              : "3+ Years";
+              : "Experienced Professional";
       const ok = await saveProfilePatch(
         {
           candidate_track: nextTrack,
           experience_level: nextExpLevel,
+          ...(nextTrack === "working_professional" && resolvedYears
+            ? { years_of_experience: resolvedYears }
+            : {}),
         },
+        true,
         true
       );
       if (ok) {
@@ -1455,14 +1534,16 @@ export function StudentPortal({
       .split(/\n|,/)
       .map((item) => item.trim())
       .filter(Boolean);
+    const trimmedYears = personaForm.years_of_experience.trim();
+    const trimmedDesignation = personaForm.current_designation.trim();
     const nextExpLevel =
       personaForm.candidate_track === "student_passout"
         ? "Graduating Student / Fresher"
-        : personaForm.years_of_experience
-          ? personaForm.current_designation
-            ? `${personaForm.years_of_experience} (${personaForm.current_designation})`
-            : personaForm.years_of_experience
-          : "3+ Years";
+        : trimmedYears
+          ? trimmedDesignation
+            ? `${trimmedYears} (${trimmedDesignation})`
+            : trimmedYears
+          : profile.linkedin_profile?.totalExperience?.trim() || "Experienced Professional";
     const ok = await saveProfilePatch(
       {
         candidate_track: personaForm.candidate_track,
@@ -1472,14 +1553,15 @@ export function StudentPortal({
         active_backlogs: Math.max(0, Number(personaForm.active_backlogs) || 0),
         academic_projects: projectsArr,
         internship_summary: personaForm.internship_summary.trim(),
-        years_of_experience: personaForm.years_of_experience.trim(),
+        years_of_experience: trimmedYears,
         current_company: personaForm.current_company.trim(),
-        current_designation: personaForm.current_designation.trim(),
+        current_designation: trimmedDesignation,
         current_ctc: personaForm.current_ctc.trim(),
         min_salary: personaForm.min_salary.trim(),
         notice_period: personaForm.notice_period.trim(),
         experience_level: nextExpLevel,
       },
+      true,
       true
     );
     if (ok) {
@@ -1516,8 +1598,11 @@ export function StudentPortal({
         );
         setShowLinkedInSyncModal(false);
         setLinkedInPastedText("");
+        formStateDirtyRef.current = false;
+        personaDirtyRef.current = false;
         await onRefreshSession();
-        await loadData();
+        await loadData(true);
+        void backupVaultToBrowser();
       } else {
         notify(data.error || "Could not sync LinkedIn profile", "error");
       }
@@ -1548,8 +1633,11 @@ export function StudentPortal({
           "success"
         );
         setShowLinkedInSyncModal(false);
+        formStateDirtyRef.current = false;
+        personaDirtyRef.current = false;
         await onRefreshSession();
-        await loadData();
+        await loadData(true);
+        void backupVaultToBrowser();
       } else {
         notify(data.error || "LinkedIn PDF import failed", "error");
       }
@@ -1571,6 +1659,8 @@ export function StudentPortal({
       if (res.ok) {
         setActiveJobId(null);
         setAtsTargetJobId(null);
+        formStateDirtyRef.current = false;
+        personaDirtyRef.current = false;
         if (Array.isArray(data.detectedSkills)) {
           setFormState((prev) => ({
             ...prev,
@@ -1579,9 +1669,12 @@ export function StudentPortal({
               ? { target_roles: data.suggestedRoles }
               : {}),
           }));
+          if (Array.isArray(data.suggestedRoles) && data.suggestedRoles.length > 0) {
+            setTargetRolesDraft(data.suggestedRoles.join(", "));
+          }
         }
         await onRefreshSession();
-        await loadData();
+        await loadData(true);
         void backupVaultToBrowser();
         notify(
           `Saved ${data.filename} & matched jobs, ATS score, and cover letters to ${data.detectedSkills?.length || 0} extracted skill(s)!`,
@@ -1993,11 +2086,13 @@ export function StudentPortal({
       relevantTech.push("Software Engineering", "Problem Solving", "REST APIs", "SQL");
     }
 
-    // Seniority resolution (prefer LinkedIn totalExperience or years in headline/resume over stale Fresher)
-    const expMatch = `${li?.totalExperience || ""} ${profile.experience_level || ""} ${
+    // Seniority resolution (prefer user-entered/parsed years_of_experience or LinkedIn totalExperience over stale Fresher)
+    const expMatch = `${personaForm.years_of_experience || ""} ${profile.years_of_experience || ""} ${li?.totalExperience || ""} ${profile.experience_level || ""} ${
       li?.headline || profile.headline || ""
     }`.match(/(\d+\+?\s*(?:years?|yrs?))/i);
     const senioritySummary =
+      personaForm.years_of_experience?.trim() ||
+      profile.years_of_experience?.trim() ||
       li?.totalExperience?.trim() ||
       (expMatch ? `${expMatch[1]} of professional experience` : "") ||
       (li?.experience && li.experience.length > 0
@@ -2597,14 +2692,19 @@ export function StudentPortal({
   }
 
   async function finishOnboarding() {
+    const parsedRoles = parseCommaList(targetRolesDraft);
+    const parsedLocations = parseCommaList(preferredLocationsDraft);
     await saveProfilePatch(
       {
         ...formState,
+        target_roles: parsedRoles.length > 0 ? parsedRoles : formState.target_roles,
+        preferred_locations: parsedLocations,
         graduation_year: personaForm.graduation_year,
         linkedin_connected: Boolean(formState.linkedin_url),
         naukri_connected: Boolean(formState.naukri_url),
         onboarding_completed: true,
       },
+      true,
       true
     );
     setShowOnboarding(false);
@@ -2750,7 +2850,7 @@ export function StudentPortal({
                     <input
                       type="email"
                       value={formState.smtp_user}
-                      onChange={(e) => setFormState({ ...formState, smtp_user: e.target.value })}
+                      onChange={(e) => updateFormField("smtp_user", e.target.value)}
                       className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                     />
                   </div>
@@ -2761,7 +2861,7 @@ export function StudentPortal({
                     <input
                       type="password"
                       value={formState.smtp_pass}
-                      onChange={(e) => setFormState({ ...formState, smtp_pass: e.target.value })}
+                      onChange={(e) => updateFormField("smtp_pass", e.target.value)}
                       placeholder={profile.has_smtp_pass ? "•••••••••••• (saved)" : "16-char code"}
                       className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                     />
@@ -2793,7 +2893,7 @@ export function StudentPortal({
                     <input
                       type="url"
                       value={formState.linkedin_url}
-                      onChange={(e) => setFormState({ ...formState, linkedin_url: e.target.value })}
+                      onChange={(e) => updateFormField("linkedin_url", e.target.value)}
                       className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                     />
                   </div>
@@ -2804,7 +2904,7 @@ export function StudentPortal({
                     <input
                       type="url"
                       value={formState.naukri_url}
-                      onChange={(e) => setFormState({ ...formState, naukri_url: e.target.value })}
+                      onChange={(e) => updateFormField("naukri_url", e.target.value)}
                       className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                     />
                   </div>
@@ -2846,7 +2946,7 @@ export function StudentPortal({
                     <input
                       type="text"
                       value={formState.phone}
-                      onChange={(e) => setFormState({ ...formState, phone: e.target.value })}
+                      onChange={(e) => updateFormField("phone", e.target.value)}
                       className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                     />
                   </div>
@@ -2854,9 +2954,7 @@ export function StudentPortal({
                     <FullCalendarDatePicker
                       label="Passout / Graduation Date"
                       value={personaForm.graduation_year}
-                      onChange={(nextDate) =>
-                        setPersonaForm({ ...personaForm, graduation_year: nextDate })
-                      }
+                      onChange={(nextDate) => updatePersonaField("graduation_year", nextDate)}
                       minYear={1990}
                       maxYear={2035}
                     />
@@ -2870,9 +2968,7 @@ export function StudentPortal({
                       min={1}
                       max={100}
                       value={formState.daily_limit}
-                      onChange={(e) =>
-                        setFormState({ ...formState, daily_limit: Number(e.target.value) })
-                      }
+                      onChange={(e) => updateFormField("daily_limit", Number(e.target.value))}
                       className="w-full accent-indigo-600 mt-2"
                     />
                   </div>
@@ -2884,16 +2980,18 @@ export function StudentPortal({
                   </label>
                   <input
                     type="text"
-                    value={formState.target_roles.join(", ")}
-                    onChange={(e) =>
-                      setFormState({
-                        ...formState,
-                        target_roles: e.target.value
-                          .split(",")
-                          .map((s) => s.trim())
-                          .filter(Boolean),
-                      })
+                    value={targetRolesDraft}
+                    onChange={(e) => {
+                      formStateDirtyRef.current = true;
+                      setTargetRolesDraft(e.target.value);
+                    }}
+                    onBlur={() =>
+                      setFormState((prev) => ({
+                        ...prev,
+                        target_roles: parseCommaList(targetRolesDraft),
+                      }))
                     }
+                    placeholder="e.g. Software Engineer, Backend Developer, Full Stack Developer"
                     className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                   />
                 </div>
@@ -2904,16 +3002,18 @@ export function StudentPortal({
                   </label>
                   <input
                     type="text"
-                    value={formState.preferred_locations.join(", ")}
-                    onChange={(e) =>
-                      setFormState({
-                        ...formState,
-                        preferred_locations: e.target.value
-                          .split(",")
-                          .map((s) => s.trim())
-                          .filter(Boolean),
-                      })
+                    value={preferredLocationsDraft}
+                    onChange={(e) => {
+                      formStateDirtyRef.current = true;
+                      setPreferredLocationsDraft(e.target.value);
+                    }}
+                    onBlur={() =>
+                      setFormState((prev) => ({
+                        ...prev,
+                        preferred_locations: parseCommaList(preferredLocationsDraft),
+                      }))
                     }
+                    placeholder="e.g. Bengaluru, Hyderabad, Remote"
                     className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                   />
                 </div>
@@ -3043,6 +3143,7 @@ export function StudentPortal({
       ? `${user.full_name} (${liProfile.fullName})`
       : user.full_name;
   const displayHeadline =
+    (profile.headline && !/job\s*seeker/i.test(profile.headline) ? profile.headline : "") ||
     liProfile?.headline ||
     profile.headline ||
     `${user.college_branch || "Engineering"} Graduate · ${
@@ -3090,7 +3191,13 @@ export function StudentPortal({
       liProfile?.education?.[0]?.degree || profile.college_branch || user.college_branch || "",
     graduation_year: profile.graduation_year || user.graduation_year || "",
     experience_level:
-      liProfile?.totalExperience || profile.experience_level || "Fresher",
+      personaForm.candidate_track === "student_passout" && !personaForm.years_of_experience
+        ? "Graduating Student / Fresher"
+        : personaForm.years_of_experience ||
+          profile.years_of_experience ||
+          liProfile?.totalExperience ||
+          profile.experience_level ||
+          "Fresher",
     expected_min_ctc: profile.min_salary || "As per company standards",
     linkedin_url: cleanLinkedInUrl,
     naukri_url: profile.naukri_url || user.naukri_url || "",
@@ -4736,9 +4843,7 @@ export function StudentPortal({
                       <FullCalendarDatePicker
                         label="Passout / Graduation Date"
                         value={personaForm.graduation_year}
-                        onChange={(nextDate) =>
-                          setPersonaForm({ ...personaForm, graduation_year: nextDate })
-                        }
+                        onChange={(nextDate) => updatePersonaField("graduation_year", nextDate)}
                         minYear={1990}
                         maxYear={2035}
                       />
@@ -4750,9 +4855,7 @@ export function StudentPortal({
                       <input
                         type="text"
                         value={personaForm.college_branch}
-                        onChange={(e) =>
-                          setPersonaForm({ ...personaForm, college_branch: e.target.value })
-                        }
+                        onChange={(e) => updatePersonaField("college_branch", e.target.value)}
                         placeholder="e.g. B.Tech CSE / AI & ML"
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
                       />
@@ -4764,7 +4867,7 @@ export function StudentPortal({
                       <input
                         type="text"
                         value={personaForm.cgpa}
-                        onChange={(e) => setPersonaForm({ ...personaForm, cgpa: e.target.value })}
+                        onChange={(e) => updatePersonaField("cgpa", e.target.value)}
                         placeholder="e.g. 8.7 CGPA / 84%"
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
                       />
@@ -4779,10 +4882,10 @@ export function StudentPortal({
                         max={20}
                         value={personaForm.active_backlogs}
                         onChange={(e) =>
-                          setPersonaForm({
-                            ...personaForm,
-                            active_backlogs: Math.max(0, Number(e.target.value) || 0),
-                          })
+                          updatePersonaField(
+                            "active_backlogs",
+                            Math.max(0, Number(e.target.value) || 0)
+                          )
                         }
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
                       />
@@ -4794,9 +4897,7 @@ export function StudentPortal({
                       <textarea
                         rows={2}
                         value={personaForm.internship_summary}
-                        onChange={(e) =>
-                          setPersonaForm({ ...personaForm, internship_summary: e.target.value })
-                        }
+                        onChange={(e) => updatePersonaField("internship_summary", e.target.value)}
                         placeholder="e.g. Software Developer Intern — Built full-stack REST APIs & responsive React dashboards"
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input p-2.5 text-xs"
                       />
@@ -4809,10 +4910,7 @@ export function StudentPortal({
                         rows={2}
                         value={personaForm.academic_projects_text}
                         onChange={(e) =>
-                          setPersonaForm({
-                            ...personaForm,
-                            academic_projects_text: e.target.value,
-                          })
+                          updatePersonaField("academic_projects_text", e.target.value)
                         }
                         placeholder={"AI Resume & Placement Portal (Next.js, TypeScript, SQLite)\nSmart Attendance & Analytics Microservice"}
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input p-2.5 text-xs"
@@ -4828,9 +4926,7 @@ export function StudentPortal({
                       <input
                         type="text"
                         value={personaForm.years_of_experience}
-                        onChange={(e) =>
-                          setPersonaForm({ ...personaForm, years_of_experience: e.target.value })
-                        }
+                        onChange={(e) => updatePersonaField("years_of_experience", e.target.value)}
                         placeholder="e.g. 7+ Years"
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
                       />
@@ -4842,9 +4938,7 @@ export function StudentPortal({
                       <input
                         type="text"
                         value={personaForm.current_company}
-                        onChange={(e) =>
-                          setPersonaForm({ ...personaForm, current_company: e.target.value })
-                        }
+                        onChange={(e) => updatePersonaField("current_company", e.target.value)}
                         placeholder="e.g. Stripe / Infosys / Microsoft"
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
                       />
@@ -4856,9 +4950,7 @@ export function StudentPortal({
                       <input
                         type="text"
                         value={personaForm.current_designation}
-                        onChange={(e) =>
-                          setPersonaForm({ ...personaForm, current_designation: e.target.value })
-                        }
+                        onChange={(e) => updatePersonaField("current_designation", e.target.value)}
                         placeholder="e.g. Senior Software Engineer / Lead Developer"
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
                       />
@@ -4870,9 +4962,7 @@ export function StudentPortal({
                       <input
                         type="text"
                         value={personaForm.current_ctc}
-                        onChange={(e) =>
-                          setPersonaForm({ ...personaForm, current_ctc: e.target.value })
-                        }
+                        onChange={(e) => updatePersonaField("current_ctc", e.target.value)}
                         placeholder="e.g. 22 LPA"
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
                       />
@@ -4884,9 +4974,7 @@ export function StudentPortal({
                       <input
                         type="text"
                         value={personaForm.min_salary}
-                        onChange={(e) =>
-                          setPersonaForm({ ...personaForm, min_salary: e.target.value })
-                        }
+                        onChange={(e) => updatePersonaField("min_salary", e.target.value)}
                         placeholder="e.g. 30 LPA"
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
                       />
@@ -4897,9 +4985,7 @@ export function StudentPortal({
                       </label>
                       <select
                         value={personaForm.notice_period}
-                        onChange={(e) =>
-                          setPersonaForm({ ...personaForm, notice_period: e.target.value })
-                        }
+                        onChange={(e) => updatePersonaField("notice_period", e.target.value)}
                         className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
                       >
                         {[
@@ -4960,7 +5046,10 @@ export function StudentPortal({
                         <h2 className="text-lg font-extrabold text-[#1d1d1f] tracking-tight mt-0.5">
                           Work Experience ·{" "}
                           <span className="text-[#0a66c2]">
-                            {liProfile?.totalExperience || profile.experience_level}
+                            {personaForm.years_of_experience ||
+                              profile.years_of_experience ||
+                              liProfile?.totalExperience ||
+                              profile.experience_level}
                           </span>
                         </h2>
                       </div>
@@ -5083,9 +5172,24 @@ export function StudentPortal({
                         ? liProfile.education
                         : [
                             {
-                              degree: user.college_branch || "Engineering",
-                              school: user.center ? `${user.center} Hub` : `${user.college_branch || "University"} Campus`,
-                              year: user.graduation_year || "2026",
+                              degree:
+                                personaForm.college_branch ||
+                                profile.college_branch ||
+                                user.college_branch ||
+                                "Engineering",
+                              school: user.center
+                                ? `${user.center} Hub`
+                                : `${
+                                    personaForm.college_branch ||
+                                    profile.college_branch ||
+                                    user.college_branch ||
+                                    "University"
+                                  } Campus`,
+                              year:
+                                personaForm.graduation_year ||
+                                profile.graduation_year ||
+                                user.graduation_year ||
+                                "2026",
                             },
                           ]
                       ).map((edu, idx) => (
@@ -7779,12 +7883,51 @@ export function StudentPortal({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                saveProfilePatch({
-                  ...formState,
-                  graduation_year: personaForm.graduation_year,
-                  linkedin_connected: Boolean(formState.linkedin_url),
-                  naukri_connected: Boolean(formState.naukri_url),
-                });
+                const mergedSkills = Array.from(
+                  new Set([...formState.skills, ...parseCommaList(newSkill)])
+                );
+                const mergedRoles = Array.from(
+                  new Set([...formState.target_roles, ...parseCommaList(newRole)])
+                );
+                const mergedLocations = Array.from(
+                  new Set([...formState.preferred_locations, ...parseCommaList(newLocation)])
+                );
+                if (newSkill.trim()) setNewSkill("");
+                if (newRole.trim()) setNewRole("");
+                if (newLocation.trim()) setNewLocation("");
+                setFormState((prev) => ({
+                  ...prev,
+                  skills: mergedSkills,
+                  target_roles: mergedRoles,
+                  preferred_locations: mergedLocations,
+                }));
+                const trimmedYears = personaForm.years_of_experience.trim();
+                const nextExpLevel =
+                  personaForm.candidate_track === "student_passout" && !trimmedYears
+                    ? "Graduating Student / Fresher"
+                    : trimmedYears
+                      ? personaForm.current_designation.trim()
+                        ? `${trimmedYears} (${personaForm.current_designation.trim()})`
+                        : trimmedYears
+                      : formState.experience_level || profile.experience_level;
+                saveProfilePatch(
+                  {
+                    ...formState,
+                    skills: mergedSkills,
+                    target_roles: mergedRoles,
+                    preferred_locations: mergedLocations,
+                    center: formState.center.trim(),
+                    headline: formState.headline.trim(),
+                    phone: formState.phone.trim(),
+                    graduation_year: personaForm.graduation_year,
+                    years_of_experience: trimmedYears,
+                    experience_level: nextExpLevel,
+                    linkedin_connected: Boolean(formState.linkedin_url.trim()),
+                    naukri_connected: Boolean(formState.naukri_url.trim()),
+                  },
+                  false,
+                  true
+                );
               }}
               className="w-full max-w-full min-w-0 space-y-6"
             >
@@ -7794,7 +7937,7 @@ export function StudentPortal({
                     Resume, Email &amp; Preferences
                   </h1>
                   <p className="text-xs text-[#6e6e73]">
-                    Manage your stored resume PDF, real Gmail sender, and RN center.
+                    Manage your stored resume PDF, real Gmail sender, and profile details.
                   </p>
                 </div>
                 <button
@@ -7863,7 +8006,7 @@ export function StudentPortal({
                       <input
                         type="text"
                         value={formState.smtp_host}
-                        onChange={(e) => setFormState({ ...formState, smtp_host: e.target.value })}
+                        onChange={(e) => updateFormField("smtp_host", e.target.value)}
                         className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                       />
                     </div>
@@ -7872,9 +8015,7 @@ export function StudentPortal({
                       <input
                         type="number"
                         value={formState.smtp_port}
-                        onChange={(e) =>
-                          setFormState({ ...formState, smtp_port: Number(e.target.value) })
-                        }
+                        onChange={(e) => updateFormField("smtp_port", Number(e.target.value))}
                         className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                       />
                     </div>
@@ -7887,7 +8028,7 @@ export function StudentPortal({
                     <input
                       type="email"
                       value={formState.smtp_user}
-                      onChange={(e) => setFormState({ ...formState, smtp_user: e.target.value })}
+                      onChange={(e) => updateFormField("smtp_user", e.target.value)}
                       className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                     />
                   </div>
@@ -7899,7 +8040,7 @@ export function StudentPortal({
                     <input
                       type="password"
                       value={formState.smtp_pass}
-                      onChange={(e) => setFormState({ ...formState, smtp_pass: e.target.value })}
+                      onChange={(e) => updateFormField("smtp_pass", e.target.value)}
                       placeholder={
                         profile.has_smtp_pass ? "•••••••••••• (encrypted)" : "16-char Google App Password"
                       }
@@ -7918,6 +8059,46 @@ export function StudentPortal({
                   </button>
 
                   <div className="pt-3 border-t border-black/5 space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1d1d1f] mb-1">
+                        Profile Headline
+                      </label>
+                      <input
+                        type="text"
+                        value={formState.headline}
+                        onChange={(e) => updateFormField("headline", e.target.value)}
+                        placeholder="e.g. Senior Java Backend Engineer | Spring Boot & AWS"
+                        className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0 max-w-full">
+                      <div className="min-w-0">
+                        <label className="block text-xs font-semibold text-[#1d1d1f] mb-1">
+                          Phone Number
+                        </label>
+                        <input
+                          type="text"
+                          value={formState.phone}
+                          onChange={(e) => updateFormField("phone", e.target.value)}
+                          placeholder="e.g. +91 98765 43210"
+                          className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <label className="block text-xs font-semibold text-[#1d1d1f] mb-1">
+                          Total Years of Experience
+                        </label>
+                        <input
+                          type="text"
+                          value={personaForm.years_of_experience}
+                          onChange={(e) =>
+                            updatePersonaField("years_of_experience", e.target.value)
+                          }
+                          placeholder="e.g. 7+ Years or Fresher"
+                          className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0 max-w-full">
                       <div className="min-w-0">
                         <label className="block text-xs font-semibold text-[#1d1d1f] mb-1">
@@ -7925,10 +8106,10 @@ export function StudentPortal({
                         </label>
                         <input
                           type="text"
-                          defaultValue={user.center || ""}
+                          value={formState.center}
                           list="hub-suggestions-settings"
                           placeholder="e.g., Hyderabad, Bengaluru, Remote"
-                          onChange={(e) => saveProfilePatch({ center: e.target.value })}
+                          onChange={(e) => updateFormField("center", e.target.value)}
                           className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-xs"
                         />
                         <datalist id="hub-suggestions-settings">
@@ -7941,10 +8122,7 @@ export function StudentPortal({
                         <FullCalendarDatePicker
                           label="Passout / Graduation Date"
                           value={personaForm.graduation_year}
-                          onChange={(nextDate) => {
-                            setPersonaForm({ ...personaForm, graduation_year: nextDate });
-                            saveProfilePatch({ graduation_year: nextDate });
-                          }}
+                          onChange={(nextDate) => updatePersonaField("graduation_year", nextDate)}
                           minYear={1990}
                           maxYear={2035}
                         />
@@ -7957,9 +8135,7 @@ export function StudentPortal({
                       <input
                         type="url"
                         value={formState.linkedin_url}
-                        onChange={(e) =>
-                          setFormState({ ...formState, linkedin_url: e.target.value })
-                        }
+                        onChange={(e) => updateFormField("linkedin_url", e.target.value)}
                         className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                       />
                     </div>
@@ -7970,7 +8146,7 @@ export function StudentPortal({
                       <input
                         type="url"
                         value={formState.naukri_url}
-                        onChange={(e) => setFormState({ ...formState, naukri_url: e.target.value })}
+                        onChange={(e) => updateFormField("naukri_url", e.target.value)}
                         className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                       />
                     </div>
@@ -7994,10 +8170,10 @@ export function StudentPortal({
                           <button
                             type="button"
                             onClick={() =>
-                              setFormState({
-                                ...formState,
-                                skills: formState.skills.filter((x) => x !== s),
-                              })
+                              updateFormField(
+                                "skills",
+                                formState.skills.filter((x) => x !== s)
+                              )
                             }
                             className="cursor-pointer"
                           >
@@ -8011,17 +8187,31 @@ export function StudentPortal({
                         type="text"
                         value={newSkill}
                         onChange={(e) => setNewSkill(e.target.value)}
-                        placeholder="Add skill..."
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            const additions = parseCommaList(newSkill);
+                            if (additions.length > 0) {
+                              updateFormField(
+                                "skills",
+                                Array.from(new Set([...formState.skills, ...additions]))
+                              );
+                              setNewSkill("");
+                            }
+                          }
+                        }}
+                        placeholder="Add skill (press Enter or +)..."
                         className="flex-1 rounded-xl editorial-input px-3 py-1.5 text-xs"
                       />
                       <button
                         type="button"
                         onClick={() => {
-                          if (newSkill.trim() && !formState.skills.includes(newSkill.trim())) {
-                            setFormState({
-                              ...formState,
-                              skills: [...formState.skills, newSkill.trim()],
-                            });
+                          const additions = parseCommaList(newSkill);
+                          if (additions.length > 0) {
+                            updateFormField(
+                              "skills",
+                              Array.from(new Set([...formState.skills, ...additions]))
+                            );
                             setNewSkill("");
                           }
                         }}
@@ -8046,10 +8236,10 @@ export function StudentPortal({
                           <button
                             type="button"
                             onClick={() =>
-                              setFormState({
-                                ...formState,
-                                target_roles: formState.target_roles.filter((x) => x !== r),
-                              })
+                              updateFormField(
+                                "target_roles",
+                                formState.target_roles.filter((x) => x !== r)
+                              )
                             }
                             className="cursor-pointer"
                           >
@@ -8063,17 +8253,31 @@ export function StudentPortal({
                         type="text"
                         value={newRole}
                         onChange={(e) => setNewRole(e.target.value)}
-                        placeholder="Add role..."
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            const additions = parseCommaList(newRole);
+                            if (additions.length > 0) {
+                              updateFormField(
+                                "target_roles",
+                                Array.from(new Set([...formState.target_roles, ...additions]))
+                              );
+                              setNewRole("");
+                            }
+                          }
+                        }}
+                        placeholder="Add role (press Enter or +)..."
                         className="flex-1 rounded-xl editorial-input px-3 py-1.5 text-xs"
                       />
                       <button
                         type="button"
                         onClick={() => {
-                          if (newRole.trim() && !formState.target_roles.includes(newRole.trim())) {
-                            setFormState({
-                              ...formState,
-                              target_roles: [...formState.target_roles, newRole.trim()],
-                            });
+                          const additions = parseCommaList(newRole);
+                          if (additions.length > 0) {
+                            updateFormField(
+                              "target_roles",
+                              Array.from(new Set([...formState.target_roles, ...additions]))
+                            );
                             setNewRole("");
                           }
                         }}
@@ -8098,12 +8302,10 @@ export function StudentPortal({
                           <button
                             type="button"
                             onClick={() =>
-                              setFormState({
-                                ...formState,
-                                preferred_locations: formState.preferred_locations.filter(
-                                  (x) => x !== l
-                                ),
-                              })
+                              updateFormField(
+                                "preferred_locations",
+                                formState.preferred_locations.filter((x) => x !== l)
+                              )
                             }
                             className="cursor-pointer"
                           >
@@ -8117,23 +8319,35 @@ export function StudentPortal({
                         type="text"
                         value={newLocation}
                         onChange={(e) => setNewLocation(e.target.value)}
-                        placeholder="Add city or Remote..."
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            const additions = parseCommaList(newLocation);
+                            if (additions.length > 0) {
+                              updateFormField(
+                                "preferred_locations",
+                                Array.from(
+                                  new Set([...formState.preferred_locations, ...additions])
+                                )
+                              );
+                              setNewLocation("");
+                            }
+                          }
+                        }}
+                        placeholder="Add city or Remote (press Enter or +)..."
                         className="flex-1 rounded-xl editorial-input px-3 py-1.5 text-xs"
                       />
                       <button
                         type="button"
                         onClick={() => {
-                          if (
-                            newLocation.trim() &&
-                            !formState.preferred_locations.includes(newLocation.trim())
-                          ) {
-                            setFormState({
-                              ...formState,
-                              preferred_locations: [
-                                ...formState.preferred_locations,
-                                newLocation.trim(),
-                              ],
-                            });
+                          const additions = parseCommaList(newLocation);
+                          if (additions.length > 0) {
+                            updateFormField(
+                              "preferred_locations",
+                              Array.from(
+                                new Set([...formState.preferred_locations, ...additions])
+                              )
+                            );
                             setNewLocation("");
                           }
                         }}
@@ -8154,9 +8368,7 @@ export function StudentPortal({
                         min={1}
                         max={100}
                         value={formState.daily_limit}
-                        onChange={(e) =>
-                          setFormState({ ...formState, daily_limit: Number(e.target.value) })
-                        }
+                        onChange={(e) => updateFormField("daily_limit", Number(e.target.value))}
                         className="w-full accent-indigo-600"
                       />
                     </div>
@@ -8171,7 +8383,7 @@ export function StudentPortal({
                         step={5}
                         value={formState.min_match_score}
                         onChange={(e) =>
-                          setFormState({ ...formState, min_match_score: Number(e.target.value) })
+                          updateFormField("min_match_score", Number(e.target.value))
                         }
                         className="w-full accent-emerald-600"
                       />

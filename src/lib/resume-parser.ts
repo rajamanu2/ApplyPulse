@@ -327,11 +327,267 @@ function parseToUnicodeCMap(cmapStream: string): Map<number, string> {
   return map;
 }
 
+function decodeXmlEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : " ";
+    })
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : " ";
+    });
+}
+
+function wordXmlToPlainText(xml: string): string {
+  return decodeXmlEntities(
+    xml
+      .replace(/<w:tab[^>]*\/>/gi, " ")
+      .replace(/<w:(?:br|cr)[^>]*\/>/gi, "\n")
+      .replace(/<\/w:tc>/gi, " | ")
+      .replace(/<\/w:p>/gi, "\n")
+      .replace(/<\/w:tr>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+  )
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/[^\x20-\x7E\u00A0-\u024F\u2013\u2014\u2022]/g, " ")
+        .replace(/\s*\|\s*$/, "")
+        .replace(/^\s*\|\s*/, "")
+        .replace(/[ \t]+/g, " ")
+        .trim()
+    )
+    .filter((line) => line.length > 0)
+    .join("\n");
+}
+
+/**
+ * Zero-dependency DOCX (ZIP + WordprocessingML) text extractor using Node's built-in zlib.
+ * Reads the ZIP Central Directory (accurate compressed sizes even when data descriptors are used)
+ * and extracts word/header*.xml, word/document.xml, and word/footer*.xml in reading order.
+ */
+function extractTextFromDocxBuffer(buffer: Buffer): string {
+  if (buffer.length < 22) return "";
+
+  const entries: Array<{
+    name: string;
+    compressionMethod: number;
+    compressedSize: number;
+    localHeaderOffset: number;
+  }> = [];
+
+  // 1. Locate End of Central Directory (EOCD) signature 0x06054b50
+  const minEocdOffset = Math.max(0, buffer.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buffer.length - 22; i >= minEocdOffset; i--) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset !== -1) {
+    const cdSize = buffer.readUInt32LE(eocdOffset + 12);
+    const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+    let ptr = cdOffset;
+    const cdEnd = Math.min(buffer.length, cdOffset + cdSize);
+
+    while (ptr + 46 <= cdEnd && buffer.readUInt32LE(ptr) === 0x02014b50) {
+      const compressionMethod = buffer.readUInt16LE(ptr + 10);
+      const compressedSize = buffer.readUInt32LE(ptr + 20);
+      const fileNameLen = buffer.readUInt16LE(ptr + 28);
+      const extraLen = buffer.readUInt16LE(ptr + 30);
+      const commentLen = buffer.readUInt16LE(ptr + 32);
+      const localHeaderOffset = buffer.readUInt32LE(ptr + 42);
+      const name = buffer.toString("utf8", ptr + 46, ptr + 46 + fileNameLen);
+      entries.push({ name, compressionMethod, compressedSize, localHeaderOffset });
+      ptr += 46 + fileNameLen + extraLen + commentLen;
+    }
+  } else {
+    // Fallback: scan Local File Headers directly (0x04034b50)
+    let ptr = 0;
+    while (ptr + 30 <= buffer.length) {
+      if (buffer.readUInt32LE(ptr) !== 0x04034b50) {
+        ptr++;
+        continue;
+      }
+      const compressionMethod = buffer.readUInt16LE(ptr + 8);
+      const compressedSize = buffer.readUInt32LE(ptr + 18);
+      const fileNameLen = buffer.readUInt16LE(ptr + 26);
+      const extraLen = buffer.readUInt16LE(ptr + 28);
+      const name = buffer.toString("utf8", ptr + 30, ptr + 30 + fileNameLen);
+      entries.push({ name, compressionMethod, compressedSize, localHeaderOffset: ptr });
+      const dataStart = ptr + 30 + fileNameLen + extraLen;
+      ptr = compressedSize > 0 ? dataStart + compressedSize : dataStart + 1;
+    }
+  }
+
+  const targetEntries = entries
+    .filter((e) => /^word\/(?:document|header\d*|footer\d*)\.xml$/i.test(e.name))
+    .sort((a, b) => {
+      const rank = (n: string) =>
+        /^word\/header/i.test(n) ? 0 : /^word\/document\.xml$/i.test(n) ? 1 : 2;
+      return rank(a.name) - rank(b.name) || a.name.localeCompare(b.name);
+    });
+
+  const sections: string[] = [];
+  for (const entry of targetEntries) {
+    const off = entry.localHeaderOffset;
+    if (off + 30 > buffer.length || buffer.readUInt32LE(off) !== 0x04034b50) continue;
+    const localNameLen = buffer.readUInt16LE(off + 26);
+    const localExtraLen = buffer.readUInt16LE(off + 28);
+    const dataStart = off + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + entry.compressedSize;
+    if (entry.compressedSize <= 0 || dataEnd > buffer.length) continue;
+
+    const rawSlice = buffer.subarray(dataStart, dataEnd);
+    let xml = "";
+    try {
+      if (entry.compressionMethod === 0) {
+        xml = rawSlice.toString("utf8");
+      } else if (entry.compressionMethod === 8) {
+        xml = zlib.inflateRawSync(rawSlice).toString("utf8");
+      }
+    } catch {
+      continue;
+    }
+
+    const text = wordXmlToPlainText(xml);
+    if (text) sections.push(text);
+  }
+
+  return sections.join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 24000);
+}
+
+/**
+ * Detects raw ZIP / binary garbage that previously occurred when .docx files
+ * were decoded as raw UTF-8 without unzipping.
+ */
+export function isCorruptedResumeText(text: string): boolean {
+  if (!text || !text.trim()) return false;
+  const sample = text.slice(0, 1200);
+  if (/word\/document\.xml|\[Content_Types\]\.xml|_rels\/\.rels|word\/styles\.xml/i.test(sample)) {
+    return true;
+  }
+  if (/^PK[\s\x00-\x1F]/i.test(sample.trim())) {
+    return true;
+  }
+  // Check if text has unusually high density of non-dictionary symbol-mixed tokens (like bEe$2mfY)
+  const tokens = sample.split(/\s+/).filter((t) => t.length >= 4);
+  if (tokens.length >= 12) {
+    const gibberishCount = tokens.filter(
+      (t) =>
+        /[$^~`\\{}[\]]/.test(t) ||
+        (/[a-z][A-Z][a-z]/.test(t) && /\d/.test(t) && !/^(?:http|www\.|mailto:)/i.test(t))
+    ).length;
+    if (gibberishCount / tokens.length > 0.18) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Detects corrupted single-line profile fields (e.g. `bEe$2mfY` leaked into `college_branch`).
+ */
+export function isCorruptedFieldValue(value: string): boolean {
+  const v = (value || "").trim();
+  if (!v) return false;
+  if (/[$^~`\\<>]/.test(v)) return true;
+  if (/word\/document\.xml|\[Content_Types\]\.xml|^PK\b/i.test(v)) return true;
+  // Short single token mixing uppercase, lowercase, and digits without spaces (random binary/base64 artifact)
+  if (!/\s/.test(v) && v.length >= 5 && v.length <= 24) {
+    const hasLower = /[a-z]/.test(v);
+    const hasUpper = /[A-Z]/.test(v);
+    const hasDigit = /\d/.test(v);
+    const knownDegree = /^(?:B\.?Tech|M\.?Tech|B\.?Sc|M\.?Sc|B\.?Com|B\.?E\.?|MCA|MBA|BCA|BBA|PhD)$/i.test(v);
+    if (!knownDegree && hasLower && hasUpper && hasDigit && /[a-z][A-Z]/.test(v)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const SKILL_ALIAS_MAP: Record<string, string> = {
+  js: "JavaScript",
+  javascript: "JavaScript",
+  ts: "TypeScript",
+  typescript: "TypeScript",
+  html: "HTML/CSS",
+  html5: "HTML/CSS",
+  css: "HTML/CSS",
+  css3: "HTML/CSS",
+  "html/css": "HTML/CSS",
+  nodejs: "Node.js",
+  "node.js": "Node.js",
+  reactjs: "React",
+  "react.js": "React",
+  nextjs: "Next.js",
+  "next.js": "Next.js",
+  vuejs: "Vue",
+  "vue.js": "Vue",
+  postgres: "PostgreSQL",
+  postgresql: "PostgreSQL",
+  mongo: "MongoDB",
+  mongodb: "MongoDB",
+  k8s: "Kubernetes",
+  sfdc: "Salesforce",
+  salesforce: "Salesforce",
+  lwc: "LWC",
+  apex: "Apex",
+  soql: "SOQL",
+  sql: "SQL",
+  aws: "AWS",
+  gcp: "GCP",
+  git: "Git",
+  github: "Git",
+  "ci/cd": "CI/CD",
+  rest: "REST API",
+  "rest api": "REST API",
+};
+
+export function normalizeAndDedupeSkills(skills: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of skills) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed || isCorruptedFieldValue(trimmed)) continue;
+    const canonical = SKILL_ALIAS_MAP[trimmed.toLowerCase()] || trimmed;
+    const key = canonical.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(canonical);
+    }
+  }
+  return out;
+}
+
 export function extractTextFromBuffer(buffer: Buffer, filename: string): string {
   const lower = filename.toLowerCase();
 
   if (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".csv")) {
     return buffer.toString("utf8");
+  }
+
+  // Handle .docx (or any ZIP-packaged Word document starting with PK\x03\x04)
+  const isZipMagic =
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    buffer[2] === 0x03 &&
+    buffer[3] === 0x04;
+  if (lower.endsWith(".docx") || isZipMagic) {
+    const docxText = extractTextFromDocxBuffer(buffer);
+    if (docxText) return docxText;
+    // Never fall back to dumping raw ZIP binary bytes into resume_text
+    return "";
   }
 
   if (lower.endsWith(".pdf")) {
@@ -458,7 +714,7 @@ export function extractTextFromBuffer(buffer: Buffer, filename: string): string 
 }
 
 export function extractSkillsFromText(text: string): string[] {
-  if (!text || !text.trim()) return [];
+  if (!text || !text.trim() || isCorruptedResumeText(text)) return [];
   const found: string[] = [];
   const seen = new Set<string>();
 
@@ -474,6 +730,12 @@ export function extractSkillsFromText(text: string): string[] {
   return found;
 }
 
+export interface ExtractedEducationItem {
+  degree: string;
+  school: string;
+  year: string;
+}
+
 export interface ExtractedResumeFields {
   fullName: string;
   headline: string;
@@ -483,6 +745,8 @@ export interface ExtractedResumeFields {
   githubUrl: string;
   trailheadUrl: string;
   education: string;
+  graduationYear: string;
+  educationItems: ExtractedEducationItem[];
   totalYearsExperience: string;
   currentCompany: string;
   currentDesignation: string;
@@ -517,8 +781,470 @@ function extractTopHeaderName(lines: string[]): string {
   return "";
 }
 
+const MONTH_MAP: Record<string, number> = {
+  jan: 0,
+  january: 0,
+  feb: 1,
+  february: 1,
+  mar: 2,
+  march: 2,
+  apr: 3,
+  april: 3,
+  may: 4,
+  jun: 5,
+  june: 5,
+  jul: 6,
+  july: 6,
+  aug: 7,
+  august: 7,
+  sep: 8,
+  sept: 8,
+  september: 8,
+  oct: 9,
+  october: 9,
+  nov: 10,
+  november: 10,
+  dec: 11,
+  december: 11,
+};
+
+const MONTH_NAME_PATTERN =
+  "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
+
+const PRESENT_PATTERN = "(?:Present|Current|Now|Ongoing|Till\\s*Date|To\\s*Date)";
+
+function parseTwoOrFourDigitYear(raw: string): number {
+  const cleaned = raw.replace(/^'/, "").trim();
+  const n = parseInt(cleaned, 10);
+  if (!Number.isFinite(n)) return NaN;
+  if (cleaned.length === 2) {
+    return n >= 70 ? 1900 + n : 2000 + n;
+  }
+  return n;
+}
+
+/**
+ * Extracts all work-history date intervals from experience lines as [startMonthIdx, endMonthIdx]
+ * where monthIdx = year * 12 + month (0-based), then merges overlapping intervals so multi-job
+ * careers (e.g. "Jun 2018 - Dec 2022" + "Jan 2023 - Present") compute the true total span
+ * instead of only a single recent 3-year job.
+ */
+export function computeYearsFromDateLines(expLines: string[]): number {
+  const now = new Date();
+  const currentYear = Math.max(2025, now.getFullYear());
+  const currentMonthIdx = currentYear * 12 + now.getMonth();
+  const intervals: Array<[number, number]> = [];
+
+  const monthYearRangeRe = new RegExp(
+    `\\b(${MONTH_NAME_PATTERN})\\.?\\s*'?((?:19|20)\\d{2}|\\d{2})\\s*(?:[-–—]|\\bto\\b)\\s*(?:(${PRESENT_PATTERN})|(?:(${MONTH_NAME_PATTERN})\\.?\\s*'?((?:19|20)\\d{2}|\\d{2})))\\b`,
+    "gi"
+  );
+  const slashRangeRe = new RegExp(
+    `\\b(0?[1-9]|1[0-2])\\s*/\\s*((?:19|20)\\d{2})\\s*(?:[-–—]|\\bto\\b)\\s*(?:(${PRESENT_PATTERN})|(0?[1-9]|1[0-2])\\s*/\\s*((?:19|20)\\d{2}))\\b`,
+    "gi"
+  );
+  const yearOnlyRangeRe = new RegExp(
+    `\\b((?:19|20)\\d{2})\\s*(?:[-–—]|\\bto\\b)\\s*(${PRESENT_PATTERN}|(?:19|20)\\d{2})\\b`,
+    "gi"
+  );
+
+  for (const ln of expLines) {
+    let matchedOnLine = false;
+
+    for (const m of ln.matchAll(monthYearRangeRe)) {
+      const sm = MONTH_MAP[m[1].toLowerCase()];
+      const sy = parseTwoOrFourDigitYear(m[2]);
+      if (sm === undefined || !Number.isFinite(sy) || sy < 1975 || sy > currentYear + 1) continue;
+      const startIdx = sy * 12 + sm;
+      let endIdx: number;
+      if (m[3]) {
+        endIdx = currentMonthIdx;
+      } else {
+        const em = MONTH_MAP[(m[4] || "").toLowerCase()];
+        const ey = parseTwoOrFourDigitYear(m[5] || "");
+        if (em === undefined || !Number.isFinite(ey) || ey < sy || ey > currentYear + 1) continue;
+        endIdx = ey * 12 + em + 1;
+      }
+      if (endIdx > startIdx && endIdx - startIdx <= 45 * 12) {
+        intervals.push([startIdx, endIdx]);
+        matchedOnLine = true;
+      }
+    }
+
+    if (!matchedOnLine) {
+      for (const m of ln.matchAll(slashRangeRe)) {
+        const sm = parseInt(m[1], 10) - 1;
+        const sy = parseInt(m[2], 10);
+        if (sy < 1975 || sy > currentYear + 1) continue;
+        const startIdx = sy * 12 + sm;
+        let endIdx: number;
+        if (m[3]) {
+          endIdx = currentMonthIdx;
+        } else {
+          const em = parseInt(m[4], 10) - 1;
+          const ey = parseInt(m[5], 10);
+          if (ey < sy || ey > currentYear + 1) continue;
+          endIdx = ey * 12 + em + 1;
+        }
+        if (endIdx > startIdx && endIdx - startIdx <= 45 * 12) {
+          intervals.push([startIdx, endIdx]);
+          matchedOnLine = true;
+        }
+      }
+    }
+
+    if (!matchedOnLine) {
+      for (const m of ln.matchAll(yearOnlyRangeRe)) {
+        const sy = parseInt(m[1], 10);
+        if (sy < 1975 || sy > currentYear + 1) continue;
+        const startIdx = sy * 12;
+        const endIdx = new RegExp(`^${PRESENT_PATTERN}$`, "i").test(m[2])
+          ? currentMonthIdx
+          : parseInt(m[2], 10) * 12;
+        if (endIdx > startIdx && endIdx - startIdx <= 45 * 12) {
+          intervals.push([startIdx, endIdx]);
+        }
+      }
+    }
+  }
+
+  if (intervals.length > 0) {
+    intervals.sort((a, b) => a[0] - b[0]);
+    const merged: Array<[number, number]> = [intervals[0]];
+    for (let i = 1; i < intervals.length; i++) {
+      const prev = merged[merged.length - 1];
+      const cur = intervals[i];
+      if (cur[0] <= prev[1] + 2) {
+        prev[1] = Math.max(prev[1], cur[1]);
+      } else {
+        merged.push([cur[0], cur[1]]);
+      }
+    }
+    const totalMonths = merged.reduce((sum, [s, e]) => sum + Math.max(0, e - s), 0);
+    return Math.round((totalMonths / 12) * 10) / 10;
+  }
+
+  // Fallback: sum LinkedIn-style role duration annotations like "· 3 yrs 2 mos" or standalone "3 yrs 4 mos" / "(3 years 4 months)"
+  const durEntries: Array<{ months: number; isCompanySummary: boolean }> = [];
+  for (const ln of expLines) {
+    const durMatch =
+      ln.match(
+        /[·•|]\s*(?:(\d{1,2})\s*(?:yrs?|years?))?\s*(?:(\d{1,2})\s*(?:mos?|months?))?(?=\s|$|\))/i
+      ) ||
+      ln.match(
+        /^\s*(?:[-–—]\s*)?\(?\s*(?:(\d{1,2})\s*(?:yrs?|years?))?\s*(?:(\d{1,2})\s*(?:mos?|months?))?\s*\)?\s*$/i
+      );
+    if (durMatch && (durMatch[1] || durMatch[2])) {
+      const yrs = parseInt(durMatch[1] || "0", 10) || 0;
+      const mos = parseInt(durMatch[2] || "0", 10) || 0;
+      const entryMonths = yrs * 12 + mos;
+      if (entryMonths > 0 && entryMonths <= 40 * 12) {
+        const isCompanySummary = /^(?:full-time|part-time|contract|self-employed|freelance)\s*[·•]/i.test(
+          ln
+        );
+        durEntries.push({ months: entryMonths, isCompanySummary });
+      }
+    }
+  }
+  const hasNonSummaryDur = durEntries.some((d) => !d.isCompanySummary);
+  const sumMonths = durEntries
+    .filter((d) => !(hasNonSummaryDur && d.isCompanySummary))
+    .reduce((acc, d) => acc + d.months, 0);
+  if (sumMonths >= 12) {
+    return Math.round((sumMonths / 12) * 10) / 10;
+  }
+
+  return 0;
+}
+
+function formatExperienceYears(years: number, hasPlus: boolean): string {
+  if (!Number.isFinite(years) || years < 1 || years > 40) return "";
+  const rounded = Math.round(years * 10) / 10;
+  const isWhole = Math.abs(rounded - Math.round(rounded)) < 0.05;
+  if (isWhole) {
+    return `${Math.round(rounded)}+ Years`;
+  }
+  return `${rounded}${hasPlus ? "+" : ""} Years`;
+}
+
+function extractExplicitExperienceYears(text: string): { years: number; hasPlus: boolean; formatted: string } {
+  const sample = text.slice(0, 4500);
+  const candidates: Array<{ years: number; hasPlus: boolean; priority: number }> = [];
+
+  const addCandidate = (rawNum: string, rawMonths: string | undefined, plusFlag: boolean, priority: number) => {
+    const base = parseFloat(rawNum);
+    if (!Number.isFinite(base) || base < 0.5 || base > 40) return;
+    const extraMonths = rawMonths ? parseInt(rawMonths, 10) : 0;
+    const total =
+      Number.isFinite(extraMonths) && extraMonths > 0 && extraMonths < 12
+        ? Math.round((base + extraMonths / 12) * 10) / 10
+        : base;
+    if (total >= 1 && total <= 40) {
+      candidates.push({ years: total, hasPlus: plusFlag, priority });
+    }
+  };
+
+  // Pattern 1: "Total Experience: 7 Years", "Work Experience - 7.5+ yrs", "Experience: 7 years 6 months"
+  const labelBeforeRe =
+    /\b(total\s+(?:work\s+|professional\s+|it\s+|relevant\s+)?experience|overall\s+experience|work\s+experience|professional\s+experience|experience)\s*[:=\-–—]\s*(?:over\s+|more\s+than\s+|nearly\s+|approx\.?\s*)?(\d{1,2}(?:\.\d{1,2})?)\s*(\+?)\s*(?:years?|yrs?)(?:\s*(?:and\s*)?(\d{1,2})\s*(?:months?|mos?))?/gi;
+  for (const m of sample.matchAll(labelBeforeRe)) {
+    const isTotal = /total|overall/i.test(m[1]);
+    addCandidate(m[2], m[4], Boolean(m[3]) || /over|more\s+than/i.test(m[0]), isTotal ? 3 : 2);
+  }
+
+  // Pattern 2: "7+ years of professional/Salesforce/rich/relevant experience", "over 7.5 years experience"
+  const numBeforeRe =
+    /(?:(over|more\s+than|nearly|approx\.?|around|almost)\s+)?(\d{1,2}(?:\.\d{1,2})?)\s*(\+?)\s*(?:years?|yrs?)(?:\s*(?:and\s*)?(\d{1,2})\s*(?:months?|mos?))?\s+(?:of\s+)?(?:[A-Za-z0-9/+&-]+\s+){0,5}?(?:experience|exp\.?)(?![A-Za-z])/gi;
+  for (const m of sample.matchAll(numBeforeRe)) {
+    const full = m[0].toLowerCase();
+    const isTotal = /total|overall|professional|industry|software|it\s+exp|relevant|rich|extensive|combined/i.test(full);
+    const hasPlus = Boolean(m[3]) || Boolean(m[1] && /over|more\s+than/i.test(m[1]));
+    addCandidate(m[2], m[4], hasPlus, isTotal ? 3 : 2);
+  }
+
+  // Pattern 3: Headline parenthetical "(7+ Years Exp)" or "(7 Years)"
+  const parenRe = /\(\s*(\d{1,2}(?:\.\d{1,2})?)\s*(\+?)\s*(?:years?|yrs?)(?:\s*(?:of\s+)?(?:exp\.?|experience))?\s*\)/gi;
+  for (const m of sample.slice(0, 600).matchAll(parenRe)) {
+    addCandidate(m[1], undefined, Boolean(m[2]), 3);
+  }
+
+  if (candidates.length === 0) {
+    return { years: 0, hasPlus: false, formatted: "" };
+  }
+
+  // Prefer highest total career years (never let a 3-year skill-level mention beat a 7-year career total)
+  candidates.sort((a, b) => {
+    if (b.years !== a.years) return b.years - a.years;
+    return b.priority - a.priority;
+  });
+  const best = candidates[0];
+  return {
+    years: best.years,
+    hasPlus: best.hasPlus,
+    formatted: formatExperienceYears(best.years, best.hasPlus),
+  };
+}
+
+const DEGREE_STRONG_RE =
+  /\b(?:B\.?\s*Tech\.?|M\.?\s*Tech\.?|B\.?\s*Sc\.?|M\.?\s*Sc\.?|B\.?\s*Com\.?|M\.?\s*Com\.?|B\.?\s*C\.?\s*A\.?|M\.?\s*C\.?\s*A\.?|M\.?\s*B\.?\s*A\.?|B\.?\s*B\.?\s*A\.?|P\.?\s*G\.?\s*D\.?\s*M\.?|B\.?\s*Pharm\.?|M\.?\s*Pharm\.?|B\.?\s*Arch\.?|Ph\.?\s*D\.?|Bachelor\s+of\s+[A-Za-z]+(?:\s+[A-Za-z]+){0,3}|Master\s+of\s+[A-Za-z]+(?:\s+[A-Za-z]+){0,3}|Doctor\s+of\s+[A-Za-z]+|Post\s+Graduate\s+Diploma(?:\s+in\s+[A-Za-z&/ ]{2,40})?|Diploma\s+in\s+[A-Za-z&/ ]{2,40})\b/i;
+
+const DEGREE_BE_ME_RE =
+  /\b(?:B\.?\s*E\.?|M\.?\s*E\.?|B\.?\s*S\.?|M\.?\s*S\.?)(?=\s*(?:\(|,|-|–|—|\||in\b|Computer|Civil|Mechanical|Electronics|Electrical|Information|Software|Data|Engineering|CSE|ECE|EEE|IT\b|$))/;
+
+const SCHOOL_KEYWORD_RE =
+  /\b(university|college|institute|institution|school\s+of|academy|polytechnic|iit\b|nit\b|iiit\b|bits\b|vit\b|srm\b|jntu[a-z]?|anna\s+univ|osmania|andhra\s+univ|vtu\b|visvesvaraya|manipal|amity|lpu\b|kiit\b|rvce|bmsce|pes\b|mit\b|campus)\b/i;
+
+const BRANCH_KEYWORD_RE =
+  /\b(computer\s+science|information\s+technology|electronics\s*(?:&|and)?\s*communication|electrical\s*(?:&|and)?\s*electronics|mechanical\s+engineering|civil\s+engineering|chemical\s+engineering|aerospace|biotechnology|data\s+science|artificial\s+intelligence|machine\s+learning|cyber\s*security|software\s+engineering|computer\s+applications|business\s+administration|finance|marketing|human\s+resources|operations|commerce|mathematics|statistics|physics|chemistry|cse\b|ece\b|eee\b|aiml\b|ai\s*&\s*ml)\b/i;
+
+function extractGraduationYearFromText(s: string): string {
+  // If a date range like "2016 - 2020" or "Aug 2016 – May 2020" exists, the graduation year is the END year
+  const rangeMatch = s.match(
+    /\b(?:(?:19|20)\d{2})\s*(?:[-–—]|\bto\b)\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?((?:19|20)\d{2}|Present|Expected\s+(?:20\d{2}))\b/i
+  );
+  if (rangeMatch?.[1]) {
+    const yr = rangeMatch[1].match(/(19|20)\d{2}/);
+    if (yr) return yr[0];
+    if (/present/i.test(rangeMatch[1])) return String(Math.max(2025, new Date().getFullYear()));
+  }
+  const allYears = Array.from(s.matchAll(/\b((?:19[89]\d|20[0-3]\d))\b/g)).map((m) => m[1]);
+  if (allYears.length > 0) {
+    return allYears[allYears.length - 1];
+  }
+  return "";
+}
+
+function cleanEducationPiece(raw: string): string {
+  return raw
+    .replace(/\b(?:CGPA|GPA|CPI|Percentage|Marks|Score|Grade)\s*[:=\-]?\s*[\d.%\/ ]+/gi, "")
+    .replace(/\(\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:(?:19|20)\d{2}|Present|Current)\s*\)/gi, "")
+    .replace(/\b(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:(?:19|20)\d{2}|Present|Current)\b/gi, "")
+    .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, "")
+    .replace(/\b(?:Class\s+of\s+)?(?:19[89]\d|20[0-3]\d)\b/gi, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\(\s*$/, "")
+    .replace(/^[\s,|·•—–-]+|[\s,|·•—–-]+$/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function hasDegreeToken(ln: string, insideEduSection: boolean): boolean {
+  if (DEGREE_STRONG_RE.test(ln)) return true;
+  if (insideEduSection && /\bdiploma\b/i.test(ln)) return true;
+  if (insideEduSection && DEGREE_BE_ME_RE.test(ln)) return true;
+  if (!insideEduSection && /\b(?:B\.E\.|M\.E\.|B\.S\.|M\.S\.)(?=\s|\(|,|-|$)/.test(ln)) return true;
+  return false;
+}
+
+/**
+ * Extracts structured education entries from multi-line or single-line Education sections
+ * (and falls back cleanly to full-resume scan when no explicit Education heading exists).
+ */
+export function extractEducationItemsFromLines(
+  allLines: string[],
+  eduSectionLines: string[]
+): ExtractedEducationItem[] {
+  const items: ExtractedEducationItem[] = [];
+
+  if (eduSectionLines.length > 0) {
+    let pendingSchool = "";
+    let pendingYear = "";
+
+    for (let i = 0; i < eduSectionLines.length; i++) {
+      const ln = eduSectionLines[i];
+      if (!ln || ln.length < 3 || ln.length > 180 || isCorruptedFieldValue(ln)) continue;
+      if (/^(relevant\s+coursework|coursework|key\s+courses|honors|awards|activities)\s*:/i.test(ln)) {
+        continue;
+      }
+
+      const lineYear = extractGraduationYearFromText(ln);
+      const isDegreeLine = hasDegreeToken(ln, true);
+      const isSchoolLine = SCHOOL_KEYWORD_RE.test(ln);
+      const isBranchLine = BRANCH_KEYWORD_RE.test(ln);
+      const isCgpaOrMetaOnly =
+        /^(?:cgpa|gpa|cpi|percentage|grade|score|aggregate|marks|distinction|first\s+class)\b/i.test(ln) ||
+        (/^\d{4}\s*[-–—]\s*(?:\d{4}|present)$/i.test(ln));
+
+      if (isCgpaOrMetaOnly) {
+        if (lineYear && items.length > 0 && !items[items.length - 1].year) {
+          items[items.length - 1].year = lineYear;
+        }
+        continue;
+      }
+
+      if (isDegreeLine) {
+        // Split single-line "Degree | School | Year" or "Degree — School (2020)"
+        const segments = ln
+          .split(/\s*(?:\||—|–|\s-\s)\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        let degreePart = "";
+        let schoolPart = pendingSchool;
+        let yearPart = lineYear || pendingYear;
+        pendingSchool = "";
+        pendingYear = "";
+
+        if (segments.length >= 2) {
+          const degIdx = segments.findIndex((seg) => hasDegreeToken(seg, true));
+          const schIdx = segments.findIndex((seg, idx) => idx !== degIdx && SCHOOL_KEYWORD_RE.test(seg));
+          if (degIdx !== -1) {
+            degreePart = cleanEducationPiece(segments[degIdx]);
+            // If another segment is a branch (not school and not purely year), append it to degree
+            const branchSeg = segments.find(
+              (seg, idx) => idx !== degIdx && idx !== schIdx && BRANCH_KEYWORD_RE.test(seg)
+            );
+            if (branchSeg && !degreePart.toLowerCase().includes(cleanEducationPiece(branchSeg).toLowerCase())) {
+              degreePart = `${degreePart} — ${cleanEducationPiece(branchSeg)}`;
+            }
+          }
+          if (schIdx !== -1) {
+            schoolPart = cleanEducationPiece(segments[schIdx]);
+          } else if (!schoolPart) {
+            // Check remaining non-year, non-branch segment
+            const other = segments.find(
+              (seg, idx) =>
+                idx !== degIdx &&
+                !BRANCH_KEYWORD_RE.test(seg) &&
+                cleanEducationPiece(seg).length >= 3
+            );
+            if (other) schoolPart = cleanEducationPiece(other);
+          }
+        } else {
+          // Check comma-separated "B.Tech in CSE, JNTU Hyderabad, 2020"
+          const commaParts = ln.split(/\s*,\s*/).filter(Boolean);
+          const schCommaIdx = commaParts.findIndex((p, idx) => idx > 0 && SCHOOL_KEYWORD_RE.test(p));
+          if (schCommaIdx !== -1) {
+            degreePart = cleanEducationPiece(commaParts.slice(0, schCommaIdx).join(", "));
+            schoolPart = cleanEducationPiece(commaParts.slice(schCommaIdx).join(", "));
+          } else {
+            degreePart = cleanEducationPiece(ln);
+          }
+        }
+
+        if (degreePart && !isCorruptedFieldValue(degreePart)) {
+          items.push({
+            degree: degreePart.slice(0, 120),
+            school: (schoolPart || "").slice(0, 100),
+            year: yearPart,
+          });
+        }
+        continue;
+      }
+
+      // Not a degree line: attach branch / school / year to previous item OR hold as pendingSchool for next degree
+      const last = items[items.length - 1];
+      if (isBranchLine && !isSchoolLine && last && !BRANCH_KEYWORD_RE.test(last.degree)) {
+        const cleanBranch = cleanEducationPiece(ln);
+        if (cleanBranch && cleanBranch.length <= 75) {
+          last.degree = `${last.degree} (${cleanBranch})`.slice(0, 120);
+        }
+        if (lineYear && !last.year) last.year = lineYear;
+        continue;
+      }
+
+      if (isSchoolLine) {
+        const cleanSch = cleanEducationPiece(ln);
+        if (last && !last.school) {
+          last.school = cleanSch.slice(0, 100);
+          if (lineYear && !last.year) last.year = lineYear;
+        } else {
+          pendingSchool = cleanSch.slice(0, 100);
+          pendingYear = lineYear;
+        }
+        continue;
+      }
+
+      if (lineYear && last && !last.year) {
+        last.year = lineYear;
+      }
+    }
+  }
+
+  // Fallback: scan full resume lines when no Education section yielded a degree
+  if (items.length === 0) {
+    for (let i = 0; i < allLines.length; i++) {
+      const ln = allLines[i];
+      if (!ln || ln.length > 160 || isCorruptedFieldValue(ln)) continue;
+      // Skip obvious summary sentences ("I am a B.Tech graduate with 7 years of experience...")
+      if (/\b(?:years?\s+of\s+|experience\s+in|seeking\s+a|looking\s+for|passionate\s+about)\b/i.test(ln)) {
+        continue;
+      }
+      if (hasDegreeToken(ln, false)) {
+        const lineYear = extractGraduationYearFromText(ln);
+        const segments = ln.split(/\s*(?:\||—|–|\s-\s)\s*/).map((s) => s.trim()).filter(Boolean);
+        const degSeg = segments.find((s) => hasDegreeToken(s, false)) || ln;
+        const schSeg = segments.find((s) => s !== degSeg && SCHOOL_KEYWORD_RE.test(s)) || "";
+        const nextLn = allLines[i + 1] || "";
+        const nextSchool = !schSeg && SCHOOL_KEYWORD_RE.test(nextLn) && nextLn.length <= 100 ? cleanEducationPiece(nextLn) : "";
+        const nextYear = !lineYear ? extractGraduationYearFromText(nextLn) : "";
+        const cleanDeg = cleanEducationPiece(degSeg);
+        if (cleanDeg) {
+          items.push({
+            degree: cleanDeg.slice(0, 120),
+            school: (cleanEducationPiece(schSeg) || nextSchool).slice(0, 100),
+            year: lineYear || nextYear,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  return items.slice(0, 4);
+}
+
+function normalizeSectionHeading(ln: string): string {
+  return ln
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[:\-–—|]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
 export function extractStructuredFieldsFromResume(text: string): ExtractedResumeFields {
-  if (!text || !text.trim()) {
+  if (!text || !text.trim() || isCorruptedResumeText(text)) {
     return {
       fullName: "",
       headline: "",
@@ -528,6 +1254,8 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
       githubUrl: "",
       trailheadUrl: "",
       education: "",
+      graduationYear: "",
+      educationItems: [],
       totalYearsExperience: "",
       currentCompany: "",
       currentDesignation: "",
@@ -550,9 +1278,6 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
   const trailheadMatch = text.match(
     /(?:https?:\/\/)?(?:www\.)?salesforce\.com\/trailblazer\/[a-zA-Z0-9_-]+/i
   );
-  const eduMatch = text.match(
-    /\b(B\.?\s*Tech|B\.?\s*E\.?|B\.?\s*Sc|B\.?\s*Com|M\.?\s*Tech|MCA|MBA|BCA|Diploma)[^.,|\n]{0,65}/i
-  );
 
   // Extract CGPA / GPA
   const cgpaMatch =
@@ -560,94 +1285,108 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
     text.match(/\b(\d\.\d{1,2})\s*\/\s*10(?:\.0)?\s*(?:CGPA|GPA)?\b/i);
   const cgpa = cgpaMatch?.[1] ? cgpaMatch[1].trim() : "";
 
-  // Extract headline from top lines
+  const roleKeywordRe =
+    /\b(developer|engineer|administrator|admin|analyst|architect|consultant|scientist|intern|trainee|lead|specialist|manager|associate|designer|tester|sdet|sde|devops|sre|scrum\s+master|product\s+owner|full[- ]?stack|front[- ]?end|back[- ]?end)\b/i;
+
+  // Extract headline from top lines (prefer role/title lines, avoid pure education-only lines)
   let headline = "";
+  let fallbackEduHeadline = "";
   for (const ln of lines.slice(0, 12)) {
     if (fullName && ln.toLowerCase() === fullName.toLowerCase()) continue;
+    const normHead = normalizeSectionHeading(ln);
     if (
-      ln.length >= 14 &&
+      ln.length >= 8 &&
       ln.length <= 145 &&
       !/@|https?:\/\/|linkedin\.com|github\.com|^\+?\d[\d\s-]{7,}/i.test(ln) &&
-      !/^(professional\s+summary|summary|about|objective|experience|work\s+experience|education|projects|skills|technical\s+skills|certifications)$/i.test(
-        ln
-      ) &&
-      /\b(developer|engineer|administrator|analyst|architect|specialist|consultant|scientist|intern|trainee|lead|manager|associate|designer|b\.?tech|graduate)\b/i.test(
-        ln
+      !/^(professional\s+summary|summary|about|objective|career\s+objective|experience|work\s+experience|professional\s+experience|education|projects|skills|technical\s+skills|certifications)$/.test(
+        normHead
       )
     ) {
-      headline = ln;
-      break;
+      if (roleKeywordRe.test(ln)) {
+        headline = ln;
+        break;
+      }
+      if (!fallbackEduHeadline && /\b(b\.?\s*tech|m\.?\s*tech|mca|mba|graduate)\b/i.test(ln)) {
+        fallbackEduHeadline = ln;
+      }
     }
   }
-
-  // Extract explicit years of experience ("5+ years of experience", "7+ Years Exp")
-  let totalYearsExperience = "";
-  const explicitYrsMatch = text
-    .slice(0, 2200)
-    .match(
-      /\b(\d{1,2})\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:professional\s+|industry\s+|software\s+|hands-on\s+|it\s+|total\s+)?(?:experience|exp)\b/i
-    );
-  if (explicitYrsMatch?.[1]) {
-    const yrs = parseInt(explicitYrsMatch[1], 10);
-    if (yrs >= 1 && yrs <= 35) {
-      totalYearsExperience = `${yrs}+ Years`;
-    }
+  if (!headline && fallbackEduHeadline) {
+    headline = fallbackEduHeadline;
   }
 
-  // Walk sections to extract currentCompany, currentDesignation, work-span years, and projects
+  // Walk sections to collect experience lines, education lines, currentCompany, currentDesignation, and projects
   let activeSection: "top" | "experience" | "projects" | "education" | "other" = "top";
   let currentCompany = "";
   let currentDesignation = "";
-  const expYearsFound: number[] = [];
-  let expHasPresent = false;
+  const experienceLines: string[] = [];
+  const educationLines: string[] = [];
   const projects: string[] = [];
-
-  const roleKeywordRe =
-    /\b(developer|engineer|administrator|admin|analyst|architect|consultant|scientist|intern|trainee|lead|specialist|manager|associate|designer)\b/i;
 
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    if (/^(professional\s+experience|work\s+experience|experience|employment\s+history|internships?)$/i.test(ln)) {
+    const norm = normalizeSectionHeading(ln);
+
+    if (
+      ln.length <= 65 &&
+      /^(?:professional\s+experience|work\s+experience|relevant\s+experience|experience\s+summary|experience|employment\s+history|work\s+history|career\s+history|employment|internship\s+experience|internships?)$/.test(
+        norm
+      )
+    ) {
       activeSection = "experience";
       continue;
     }
-    if (/^(projects?|academic\s+projects?|key\s+projects?|personal\s+projects?|capstone\s+projects?)$/i.test(ln)) {
+    if (
+      ln.length <= 65 &&
+      /^(?:projects?|academic\s+projects?|key\s+projects?|personal\s+projects?|capstone\s+projects?|selected\s+projects?)$/.test(
+        norm
+      )
+    ) {
       activeSection = "projects";
       continue;
     }
-    if (/^(education|academic\s+background|academics|qualifications)$/i.test(ln)) {
+    if (
+      ln.length <= 65 &&
+      /^(?:education|academic\s+background|academics|educational\s+qualifications?|academic\s+qualifications?|education\s*(?:&|and)\s*qualifications?|qualifications|academic\s+profile|scholastic\s+record)$/.test(
+        norm
+      )
+    ) {
       activeSection = "education";
       continue;
     }
-    if (/^(certifications?|licenses?\s*(?:&|and)\s*certifications?|technical\s+skills|skills|achievements|declaration)$/i.test(ln)) {
+    if (
+      ln.length <= 65 &&
+      /^(?:certifications?|licenses?\s*(?:&|and)\s*certifications?|credentials?|technical\s+skills|skills|core\s+skills|key\s+skills|skills\s*(?:&|and)\s*tools|core\s+competencies|achievements|awards|honors?\s*(?:&|and)\s*awards?|declaration|languages|hobbies|interests|references)$/.test(
+        norm
+      )
+    ) {
       activeSection = "other";
       continue;
     }
 
     if (activeSection === "experience") {
-      // Collect date spans inside experience section only (never education!)
-      const spanMatch = ln.match(
-        /\b((?:19|20)\d{2})\s*[-–—to]+\s*(Present|Current|(?:19|20)\d{2})\b/i
-      );
-      if (spanMatch) {
-        expYearsFound.push(parseInt(spanMatch[1], 10));
-        if (/present|current/i.test(spanMatch[2])) {
-          expHasPresent = true;
-          expYearsFound.push(2026);
-        } else {
-          expYearsFound.push(parseInt(spanMatch[2], 10));
-        }
-      }
+      experienceLines.push(ln);
 
       if (!currentCompany && !currentDesignation) {
-        // Pattern A: "Senior Software Engineer | Acme Corp" or "Frontend Intern — PixelCraft Labs (2025)"
-        const pipeOrDash = ln.match(
-          /^([A-Za-z][A-Za-z0-9 /&,.+#()-]{2,60}?)\s+(?:\||—|–|-|\bat\b)\s+([A-Z][A-Za-z0-9 &.,'()-]{1,60})$/
+        // Strip trailing date spans from candidate role/company lines before matching
+        const lnNoDate = ln
+          .replace(
+            /\s*[|,(]?\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)\s*(?:Present|Current|Now|Ongoing|Till\s*Date|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2})\)?\s*$/i,
+            ""
+          )
+          .trim();
+
+        // Pattern A: "Senior Software Engineer | Acme Corp" or "Senior Developer — Infosys"
+        const pipeOrDash = lnNoDate.match(
+          /^([A-Za-z][A-Za-z0-9 /&,.+#()-]{2,65}?)\s+(?:\||—|–|-|\bat\b)\s+([A-Z][A-Za-z0-9 &.,'()-]{1,65})$/
         );
         if (pipeOrDash) {
           const left = pipeOrDash[1].trim();
           const right = pipeOrDash[2].replace(/\s*\((?:19|20)\d{2}[^)]*\)\s*$/, "").trim();
-          if (roleKeywordRe.test(left) && !/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d)/i.test(right)) {
+          if (
+            roleKeywordRe.test(left) &&
+            !/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d|full-time|part-time)/i.test(right)
+          ) {
             currentDesignation = left;
             currentCompany = right;
           } else if (roleKeywordRe.test(right)) {
@@ -655,18 +1394,47 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
             currentDesignation = right;
           }
         } else {
+          // Pattern B: LinkedIn style "Company Name · Full-time"
           const dotCompany = ln.match(
             /^([A-Z][A-Za-z0-9 &.,'()-]{1,55})\s*·\s*(Full-time|Internship|Contract|Part-time)/i
           );
           if (dotCompany && i >= 1) {
             currentCompany = dotCompany[1].trim();
             currentDesignation = lines[i - 1].slice(0, 65);
+          } else if (
+            // Pattern C: Multi-line header: Role on line i, Company on line i+1
+            lnNoDate.length >= 6 &&
+            lnNoDate.length <= 68 &&
+            roleKeywordRe.test(lnNoDate) &&
+            !/[.!?]$/.test(lnNoDate) &&
+            lnNoDate.split(/\s+/).length <= 8
+          ) {
+            const nextLn = (lines[i + 1] || "")
+              .replace(
+                /\s*[|,(]?\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)\s*(?:Present|Current|Now|Ongoing|Till\s*Date|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2})\)?\s*$/i,
+                ""
+              )
+              .split(/\s*[|·]\s*/)[0]
+              .trim();
+            if (
+              nextLn &&
+              nextLn.length >= 2 &&
+              nextLn.length <= 60 &&
+              !/^(developed|built|designed|implemented|led|managed|created|worked|responsible|architected|collaborated)/i.test(
+                nextLn
+              ) &&
+              !/[.!?]$/.test(nextLn)
+            ) {
+              currentDesignation = lnNoDate;
+              currentCompany = nextLn;
+            }
           }
         }
       }
+    } else if (activeSection === "education") {
+      educationLines.push(ln);
     } else if (activeSection === "projects") {
       if (projects.length < 6 && ln.length >= 12 && ln.length <= 180) {
-        // Capture clean project title/summary lines
         if (!/^(technologies|tech\s+stack|tools\s+used|github|link)\s*:/i.test(ln)) {
           projects.push(ln);
         }
@@ -674,13 +1442,36 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
     }
   }
 
-  if (!totalYearsExperience && expYearsFound.length >= 2) {
-    const minYr = Math.min(...expYearsFound);
-    const maxYr = Math.max(...expYearsFound);
-    const span = maxYr - minYr;
-    // Only treat multi-year spans (>= 2 years, not short student internships) as multi-year experience
-    if (span >= 2 && (expHasPresent || span <= 30) && !/\bintern\b/i.test(currentDesignation)) {
-      totalYearsExperience = `${span}+ Years`;
+  // Extract education cleanly from Education section first, then fallback
+  const educationItems = extractEducationItemsFromLines(lines, educationLines);
+  const primaryEdu = educationItems[0];
+  const cleanEdu = primaryEdu
+    ? primaryEdu.school && !primaryEdu.degree.toLowerCase().includes(primaryEdu.school.toLowerCase())
+      ? `${primaryEdu.degree} — ${primaryEdu.school}`.slice(0, 140)
+      : primaryEdu.degree.slice(0, 140)
+    : "";
+  const graduationYear = primaryEdu?.year || "";
+
+  // Compute total years of experience from BOTH explicit text AND full multi-job date spans
+  const explicitExp = extractExplicitExperienceYears(text);
+  const dateSpanYears = computeYearsFromDateLines(experienceLines);
+  const isInternOnly =
+    /\bintern\b/i.test(currentDesignation) && dateSpanYears < 1.5 && explicitExp.years < 1.5;
+
+  let totalYearsExperience = "";
+  if (!isInternOnly) {
+    if (explicitExp.years > 0 && dateSpanYears >= 1) {
+      // Trust the candidate's explicit career-total statement unless it is clearly a small
+      // skill-level mention (e.g. "3 years in React" when multi-job history spans 7+ years).
+      if (dateSpanYears >= explicitExp.years * 1.5 && dateSpanYears - explicitExp.years >= 2) {
+        totalYearsExperience = formatExperienceYears(Math.floor(dateSpanYears), true);
+      } else {
+        totalYearsExperience = explicitExp.formatted;
+      }
+    } else if (explicitExp.years > 0) {
+      totalYearsExperience = explicitExp.formatted;
+    } else if (dateSpanYears >= 1.5) {
+      totalYearsExperience = formatExperienceYears(Math.floor(dateSpanYears), true);
     }
   }
 
@@ -704,7 +1495,9 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
         ? trailheadMatch[0]
         : `https://${trailheadMatch[0]}`
       : "",
-    education: eduMatch ? eduMatch[0].trim() : "",
+    education: cleanEdu,
+    graduationYear,
+    educationItems,
     totalYearsExperience,
     currentCompany,
     currentDesignation,
@@ -734,7 +1527,7 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     (set.has("visualforce") ? 2 : 0) +
     (set.has("field service lightning (fsl)") ? 3 : 0) +
     (set.has("agentforce / ai") ? 2 : 0) +
-    (/salesforce\s+(?:developer|architect|engineer)|apex|lwc/.test(hl) ? 6 : 0);
+    (/salesforce\s+(?:developer|architect|engineer|consultant|lead|technical)|apex|lwc/.test(hl) ? 8 : 0);
   const sfAdminHits =
     (set.has("salesforce") ? 3 : 0) +
     (set.has("salesforce admin") ? 5 : 0) +
@@ -742,12 +1535,19 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     (set.has("sales cloud") ? 3 : 0) +
     (set.has("service cloud") ? 3 : 0) +
     (set.has("salesforce cpq") ? 2 : 0) +
-    (/salesforce\s+admin/.test(hl) ? 6 : 0);
+    (/salesforce\s+admin/.test(hl) ? 8 : 0);
 
   if (sfDevHits >= 3) {
     addRole("Salesforce Developer", sfDevHits + 4);
   }
-  if (sfAdminHits >= 3 && (set.has("salesforce") || set.has("salesforce admin") || set.has("sales cloud") || set.has("service cloud") || /salesforce/.test(hl))) {
+  if (
+    sfAdminHits >= 3 &&
+    (set.has("salesforce") ||
+      set.has("salesforce admin") ||
+      set.has("sales cloud") ||
+      set.has("service cloud") ||
+      /salesforce/.test(hl))
+  ) {
     addRole("Salesforce Administrator", sfAdminHits + 2);
   }
 
@@ -768,12 +1568,25 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
 
   if (
     /full[- ]?stack/.test(hl) ||
-    (feHits >= 4 && (beWebHits >= 4 || set.has("python") || set.has("java") || set.has("django") || set.has("fastapi") || set.has("spring boot")))
+    (feHits >= 4 &&
+      (beWebHits >= 4 ||
+        set.has("python") ||
+        set.has("java") ||
+        set.has("django") ||
+        set.has("fastapi") ||
+        set.has("spring boot") ||
+        set.has(".net")))
   ) {
-    addRole("Full Stack Developer", feHits + beWebHits + (/full[- ]?stack/.test(hl) ? 8 : 2));
+    addRole("Full Stack Developer", feHits + beWebHits + (/full[- ]?stack/.test(hl) ? 10 : 2));
   }
-  if (feHits >= 4 || /front[- ]?end|react\s+developer|ui\s+engineer/.test(hl)) {
-    addRole("Frontend Engineer", feHits + (/front[- ]?end|react/.test(hl) ? 6 : 0));
+  if (
+    feHits >= 4 ||
+    /front[- ]?end|(?:react|angular|vue|ui|web)\s+(?:developer|engineer)/.test(hl)
+  ) {
+    addRole(
+      "Frontend Engineer",
+      feHits + (/front[- ]?end|(?:react|angular|vue|ui)\s+(?:developer|engineer)/.test(hl) ? 8 : 0)
+    );
   }
 
   // 3. Java / Spring Boot Backend
@@ -783,9 +1596,18 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     (set.has("hibernate") ? 3 : 0) +
     (set.has("microservices") ? 3 : 0) +
     (set.has("maven") ? 1 : 0) +
-    (/java\s+(?:developer|engineer)|spring\s*boot/.test(hl) ? 6 : 0);
+    (/java\s+(?:developer|engineer|lead|architect)|spring\s*boot/.test(hl) ? 8 : 0);
   if (javaHits >= 5) {
     addRole("Java Spring Boot Developer", javaHits + 2);
+  }
+
+  // 3b. .NET / C# Backend
+  const dotnetHits =
+    (set.has(".net") ? 5 : 0) +
+    (set.has("c#") ? 4 : 0) +
+    (/(?:\.net|dotnet|c#)\s*(?:developer|engineer|architect|lead)/.test(hl) ? 8 : 0);
+  if (dotnetHits >= 6) {
+    addRole(".NET Developer", dotnetHits + 2);
   }
 
   // 4. Python / AI / ML Engineering
@@ -795,12 +1617,15 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     (set.has("pytorch") || set.has("tensorflow") ? 4 : 0) +
     (set.has("llm / genai") || set.has("nlp") || set.has("computer vision") ? 4 : 0) +
     (set.has("scikit-learn") ? 3 : 0) +
-    (/\b(?:ai|ml|machine\s+learning|data\s+scientist)\b/.test(hl) ? 7 : 0);
+    (/\b(?:ai|ml|machine\s+learning|data\s+scientist|genai|llm)\b/.test(hl) ? 9 : 0);
   const pyBackendHits =
     (set.has("python") ? 3 : 0) +
-    (set.has("fastapi") || set.has("django") || set.has("flask") ? 4 : 0);
+    (set.has("fastapi") || set.has("django") || set.has("flask") ? 4 : 0) +
+    (/python\s+(?:developer|engineer)/.test(hl) ? 8 : 0);
   if (aiHits >= 4 || (set.has("python") && aiHits >= 3) || (pyBackendHits >= 6 && aiHits >= 2)) {
     addRole("Python / AI Engineer", aiHits + pyBackendHits + 3);
+  } else if (pyBackendHits >= 7) {
+    addRole("Python Developer", pyBackendHits + 2);
   }
 
   // 5. Data Engineer vs Data Analyst
@@ -809,7 +1634,7 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     (set.has("kafka") ? 3 : 0) +
     (set.has("snowflake") || set.has("databricks") || set.has("bigquery") ? 4 : 0) +
     (set.has("airflow") || set.has("dbt") || set.has("etl") || set.has("hadoop") ? 4 : 0) +
-    (/data\s+engineer/.test(hl) ? 8 : 0);
+    (/data\s+engineer/.test(hl) ? 10 : 0);
   if (dataEngHits >= 5) {
     addRole("Data Engineer", dataEngHits + 2);
   }
@@ -821,7 +1646,7 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     (set.has("pandas") || set.has("numpy") ? 3 : 0) +
     (set.has("sql") ? 2 : 0) +
     (set.has("excel") || set.has("statistics") || set.has("r programming") ? 2 : 0) +
-    (/data\s+(?:analyst|science|analytics)|business\s+intelligence/.test(hl) ? 8 : 0);
+    (/data\s+(?:analyst|science|analytics)|business\s+intelligence|bi\s+(?:developer|analyst)/.test(hl) ? 10 : 0);
   if (dataAnalystHits >= 5) {
     addRole("Data Analyst", dataAnalystHits + 2);
   }
@@ -833,12 +1658,16 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     (set.has("java") || set.has("c#") || set.has(".net") || set.has("go") || set.has("rust") || set.has("c++") ? 4 : 0) +
     (set.has("postgresql") || set.has("mysql") || set.has("mongodb") || set.has("redis") || set.has("sql") ? 2 : 0) +
     (set.has("microservices") || set.has("grpc") || set.has("rest api") ? 2 : 0) +
-    (/back[- ]?end/.test(hl) ? 7 : 0);
+    (/back[- ]?end/.test(hl) ? 9 : 0);
   if (/back[- ]?end/.test(hl) || (backendHits >= 5 && feHits < 4)) {
     addRole("Backend Software Engineer", backendHits + 2);
   }
-  if (feHits + backendHits >= 4 || /software\s+(?:engineer|developer)|sde/.test(hl)) {
-    addRole("Software Engineer", Math.max(5, Math.round((feHits + backendHits) * 0.85)) + (/software\s+(?:engineer|developer)|sde/.test(hl) ? 6 : 0));
+  if (feHits + backendHits >= 4 || /software\s+(?:engineer|developer)|\bsde\b/.test(hl)) {
+    addRole(
+      "Software Engineer",
+      Math.max(5, Math.round((feHits + backendHits) * 0.85)) +
+        (/software\s+(?:engineer|developer)|\bsde\b/.test(hl) ? 8 : 0)
+    );
   }
 
   // 7. Cloud / DevOps Engineer
@@ -849,7 +1678,7 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     (set.has("terraform") || set.has("ansible") ? 4 : 0) +
     (set.has("jenkins") || set.has("github actions") || set.has("gitlab ci") || set.has("ci/cd") || set.has("devops") ? 3 : 0) +
     (set.has("linux") || set.has("prometheus") || set.has("grafana") ? 2 : 0) +
-    (/\b(?:devops|cloud\s+engineer|sre|site\s+reliability)\b/.test(hl) ? 8 : 0);
+    (/\b(?:devops|cloud\s+(?:engineer|architect)|sre|site\s+reliability)\b/.test(hl) ? 10 : 0);
   if (devopsHits >= 6) {
     addRole("Cloud / DevOps Engineer", devopsHits + 2);
   }
@@ -860,7 +1689,7 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     (set.has("playwright") || set.has("cypress") || set.has("appium") ? 5 : 0) +
     (set.has("testing / qa") ? 4 : 0) +
     (set.has("junit") || set.has("pytest") ? 2 : 0) +
-    (/\b(?:qa|sdet|quality\s+assurance|test\s+engineer)\b/.test(hl) ? 8 : 0);
+    (/\b(?:qa|sdet|quality\s+assurance|test\s+(?:engineer|lead)|automation\s+tester|software\s+tester)\b/.test(hl) ? 10 : 0);
   if (qaHits >= 5) {
     addRole("QA Automation Engineer", qaHits + 2);
   }
@@ -870,12 +1699,32 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     (set.has("react native") || set.has("flutter") ? 5 : 0) +
     (set.has("kotlin") || set.has("swift") || set.has("jetpack compose") ? 5 : 0) +
     (set.has("android") || set.has("ios") ? 4 : 0) +
-    (/\b(?:mobile|android|ios|flutter|react\s+native)\s+(?:developer|engineer)\b/.test(hl) ? 8 : 0);
+    (/\b(?:mobile|android|ios|flutter|react\s+native)\s+(?:developer|engineer)\b/.test(hl) ? 10 : 0);
   if (mobileHits >= 5) {
     addRole("Mobile App Developer", mobileHits + 2);
   }
 
-  // 10. Embedded / Core Engineer
+  // 10. UI/UX Designer
+  const designHits =
+    (set.has("figma") ? 4 : 0) +
+    (set.has("ui/ux design") ? 5 : 0) +
+    (/\b(?:ui\s*\/?\s*ux|ux\s+designer|ui\s+designer|product\s+designer)\b/.test(hl) ? 10 : 0);
+  if (designHits >= 6) {
+    addRole("UI/UX Designer", designHits + 2);
+  }
+
+  // 11. Enterprise Platforms (SAP / ServiceNow / Cybersecurity)
+  if (set.has("sap") || /\bsap\s+(?:consultant|developer|abap|hana|fico|architect)\b/.test(hl)) {
+    addRole("SAP Consultant", (set.has("sap") ? 6 : 0) + (/\bsap\b/.test(hl) ? 8 : 0));
+  }
+  if (set.has("servicenow") || /\bservicenow\b/.test(hl)) {
+    addRole("ServiceNow Developer", (set.has("servicenow") ? 6 : 0) + (/\bservicenow\b/.test(hl) ? 8 : 0));
+  }
+  if (set.has("cybersecurity") || /\b(?:cyber\s*security|security\s+(?:engineer|analyst)|infosec|vapt)\b/.test(hl)) {
+    addRole("Cybersecurity Engineer", (set.has("cybersecurity") ? 6 : 0) + (/security|vapt|infosec/.test(hl) ? 8 : 0));
+  }
+
+  // 12. Embedded / Core Engineer
   const coreHits =
     (set.has("vlsi") || set.has("embedded c") || set.has("arduino / stm32") || set.has("iot") ? 5 : 0) +
     (set.has("matlab") || set.has("autocad") || set.has("solidworks") || set.has("ansys") || set.has("plc / scada") ? 5 : 0) +
@@ -884,11 +1733,17 @@ export function inferRolesFromSkills(skills: string[], headlineText?: string): s
     addRole("Embedded / Core Engineer", coreHits + 2);
   }
 
-  // 11. Business / Product Analyst
+  // 13. Product / Project / Business Roles
+  if (/\b(?:product\s+manager|product\s+owner)\b/.test(hl)) {
+    addRole("Product Manager", 12 + (set.has("product management") ? 4 : 0));
+  }
+  if (/\b(?:project\s+manager|scrum\s+master|delivery\s+manager|program\s+manager)\b/.test(hl)) {
+    addRole("Project Manager / Scrum Master", 12 + (set.has("project management") || set.has("agile / scrum") ? 4 : 0));
+  }
   const bizHits =
     (set.has("business analysis") || set.has("product management") ? 5 : 0) +
     (set.has("financial modeling") || set.has("accounting / tally") || set.has("digital marketing") ? 4 : 0) +
-    (/\b(?:business\s+analyst|product\s+manager|financial\s+analyst)\b/.test(hl) ? 8 : 0);
+    (/\b(?:business\s+analyst|financial\s+analyst)\b/.test(hl) ? 10 : 0);
   if (bizHits >= 5) {
     addRole("Business Analyst", bizHits + 2);
   }

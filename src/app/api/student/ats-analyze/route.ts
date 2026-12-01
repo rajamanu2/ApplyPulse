@@ -21,7 +21,10 @@ export async function GET(request: Request) {
       jobId: parsedJobId,
     });
 
-    return NextResponse.json({ ok: true, ...analysis });
+    return NextResponse.json(
+      { ok: true, ...analysis },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to analyze ATS score" },
@@ -64,7 +67,10 @@ export async function POST(request: Request) {
         typeof body.customResumeText === "string" ? body.customResumeText : undefined,
     });
 
-    return NextResponse.json({ ok: true, ...analysis });
+    return NextResponse.json(
+      { ok: true, ...analysis },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to analyze ATS score" },
