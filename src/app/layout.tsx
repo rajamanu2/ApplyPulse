@@ -1,10 +1,75 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import {
+  buildOrganizationJsonLd,
+  buildSoftwareApplicationJsonLd,
+  getSiteUrl,
+} from "@/lib/seo-config";
+
+const siteUrl = getSiteUrl();
+const googleSiteVerification =
+  process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION?.trim();
 
 export const metadata: Metadata = {
-  title: "ApplyPulse — RN Student Placement & Career Portal",
+  metadataBase: new URL(siteUrl),
+  ...(googleSiteVerification
+    ? {
+        verification: {
+          google: googleSiteVerification,
+        },
+      }
+    : {}),
+  title: {
+    default: "ApplyPulse — Auto Apply for Jobs with AI Across 125+ Portals",
+    template: "%s | ApplyPulse",
+  },
   description:
-    "Luxury editorial student job portal for RN centers with automated job matching, direct HR email outreach with resume attachments, campus drives, and placement analytics.",
+    "Auto apply for jobs on LinkedIn, Naukri, Indeed, Workday, Greenhouse & 125+ portals with AI. Includes Free 5-Pillar ATS Resume Checker, Harvard PDF builder, direct HR email outreach, Gmail interview tracking & AI mock interviews. ₹0 for students.",
+  keywords: [
+    "auto apply for jobs",
+    "AI job application tool",
+    "auto apply jobs India",
+    "auto apply LinkedIn",
+    "auto apply Naukri",
+    "Workday autofill",
+    "free ATS resume checker",
+    "FastApply alternative",
+    "Simplify Copilot alternative",
+    "AI career copilot",
+    "ApplyPulse",
+  ],
+  authors: [{ name: "ApplyPulse" }],
+  creator: "ApplyPulse",
+  publisher: "ApplyPulse",
+  alternates: {
+    canonical: "/",
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+      "max-video-preview": -1,
+    },
+  },
+  openGraph: {
+    type: "website",
+    locale: "en_US",
+    url: siteUrl,
+    siteName: "ApplyPulse",
+    title: "ApplyPulse — Auto Apply for Jobs with AI Across 125+ Portals",
+    description:
+      "Auto apply for jobs on LinkedIn, Naukri, Workday, Indeed & Greenhouse with AI resume tailoring, direct HR outreach, and Gmail interview tracking. ₹0 for students.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "ApplyPulse — Auto Apply for Jobs with AI Across 125+ Portals",
+    description:
+      "Auto apply to 125+ job portals, check your ATS resume score free, email verified HRs, and track interviews in Gmail.",
+  },
 };
 
 export default function RootLayout({
@@ -12,6 +77,9 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const orgJsonLd = buildOrganizationJsonLd(siteUrl);
+  const appJsonLd = buildSoftwareApplicationJsonLd(siteUrl);
+
   return (
     <html lang="en">
       <head>
@@ -20,6 +88,14 @@ export default function RootLayout({
         <link
           href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
           rel="stylesheet"
+        />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(orgJsonLd) }}
+        />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(appJsonLd) }}
         />
       </head>
       <body className="min-h-screen antialiased">

@@ -1,0 +1,521 @@
+"use strict";
+
+(function () {
+  if (window.__APPLYPULSE_CONTENT_LOADED__) {
+    return;
+  }
+  window.__APPLYPULSE_CONTENT_LOADED__ = true;
+
+  function detectAtsPlatform() {
+    const host = (window.location.hostname || "").toLowerCase();
+    if (/myworkday(jobs|site)\.com/.test(host)) return "Workday";
+    if (/greenhouse\.io/.test(host)) return "Greenhouse";
+    if (/lever\.co/.test(host)) return "Lever";
+    if (/ashbyhq\.com/.test(host)) return "Ashby";
+    if (/smartrecruiters\.com/.test(host)) return "SmartRecruiters";
+    if (/linkedin\.com/.test(host)) return "LinkedIn";
+    if (/naukri\.com/.test(host)) return "Naukri";
+    if (/indeed\./.test(host)) return "Indeed";
+    return "Career Form";
+  }
+
+  function synthesizeCoverLetter(profile) {
+    if (profile.coverLetter && profile.coverLetter.trim().length > 0) {
+      return profile.coverLetter.trim();
+    }
+
+    const fullName = (profile.fullName || "Candidate").trim();
+    const headline = (profile.headline || "Software Engineer").trim();
+    const experience = (profile.experience || "").trim();
+    const college = (profile.college || "").trim();
+    const skills = (profile.skills || "").trim();
+
+    const expPhrase = experience ? ` with ${experience} of experience` : "";
+    const eduPhrase = college ? ` and an academic background from ${college}` : "";
+    const skillsPhrase = skills
+      ? ` My core technical stack includes ${skills}.`
+      : "";
+
+    const contactLine = [profile.email, profile.phone, profile.linkedin]
+      .map((s) => (s || "").trim())
+      .filter(Boolean)
+      .join(" | ");
+
+    return [
+      "Dear Hiring Team,",
+      `I am excited to apply for this role. As a ${headline}${expPhrase}${eduPhrase}, I focus on building reliable, high-impact software and collaborating effectively across engineering and product teams.${skillsPhrase}`,
+      "I would welcome the opportunity to discuss how my background and execution velocity can contribute immediately to your team.",
+      `Best regards,\n${fullName}${contactLine ? `\n${contactLine}` : ""}`,
+    ].join("\n\n");
+  }
+
+  function normalizeProfile(raw) {
+    const p = raw || {};
+    const fullName = (p.fullName || "").trim();
+    const nameParts = fullName.split(/\s+/).filter(Boolean);
+    const firstName = nameParts[0] || "";
+    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(" ") : "";
+
+    return {
+      fullName,
+      firstName,
+      lastName,
+      email: (p.email || "").trim(),
+      phone: (p.phone || "").trim(),
+      location: (p.location || "").trim(),
+      linkedin: (p.linkedin || "").trim(),
+      github: (p.github || "").trim(),
+      portfolio: (p.portfolio || "").trim(),
+      college: (p.college || "").trim(),
+      graduationYear: (p.graduationYear || "").trim(),
+      experience: (p.experience || "").trim(),
+      noticePeriod: (p.noticePeriod || "").trim(),
+      headline: (p.headline || "").trim(),
+      skills: (p.skills || "").trim(),
+      coverLetter: synthesizeCoverLetter(p),
+    };
+  }
+
+  function isElementVisible(el) {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.opacity === "0"
+    ) {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function collectFormControls(root, results) {
+    const selector =
+      'input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), textarea, select';
+
+    try {
+      const found = root.querySelectorAll(selector);
+      found.forEach((node) => results.push(node));
+
+      // Also traverse open Shadow DOM trees (common in modern ATS widgets)
+      const all = root.querySelectorAll("*");
+      all.forEach((el) => {
+        if (el.shadowRoot) {
+          collectFormControls(el.shadowRoot, results);
+        }
+      });
+    } catch {
+      // Ignore cross-origin or restricted subtree errors
+    }
+  }
+
+  function getFieldHint(el) {
+    let labelText = "";
+
+    if (el.id) {
+      try {
+        const escaped =
+          typeof CSS !== "undefined" && CSS.escape ? CSS.escape(el.id) : el.id;
+        const lbl = document.querySelector(`label[for="${escaped}"]`);
+        if (lbl) labelText = lbl.innerText || lbl.textContent || "";
+      } catch {
+        // Ignore invalid selector edge cases
+      }
+    }
+
+    if (!labelText) {
+      const wrappingLabel = el.closest("label");
+      if (wrappingLabel) {
+        labelText = wrappingLabel.innerText || wrappingLabel.textContent || "";
+      }
+    }
+
+    if (!labelText) {
+      const labelledBy = el.getAttribute("aria-labelledby");
+      if (labelledBy) {
+        labelText = labelledBy
+          .split(/\s+/)
+          .map((id) => {
+            const ref = document.getElementById(id);
+            return ref ? ref.innerText || ref.textContent || "" : "";
+          })
+          .join(" ");
+      }
+    }
+
+    // Fallback to nearby container label text (Workday, Ashby, SmartRecruiters, LinkedIn)
+    if (!labelText) {
+      const container = el.closest(
+        '[data-automation-id], .field, .form-group, .application-question, .jobs-easy-apply-form-element, fieldset, li'
+      );
+      if (container) {
+        const nearbyLabel = container.querySelector("label, legend, .label, [data-automation-id='formLabel']");
+        if (nearbyLabel) {
+          labelText = nearbyLabel.innerText || nearbyLabel.textContent || "";
+        }
+      }
+    }
+
+    return [
+      el.name || "",
+      el.id || "",
+      el.placeholder || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("autocomplete") || "",
+      el.getAttribute("data-automation-id") || "",
+      el.getAttribute("data-qa") || "",
+      el.getAttribute("data-testid") || "",
+      labelText,
+    ]
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+  }
+
+  function extractNumericValue(val) {
+    if (!val) return "";
+    if (/fresher|immediate|none|zero/i.test(val)) return "0";
+    const match = val.match(/\d+(\.\d+)?/);
+    return match ? match[0] : "";
+  }
+
+  function setNativeValue(el, value) {
+    if (value === undefined || value === null || value === "") return false;
+    if (el.disabled || el.readOnly) return false;
+
+    const tag = el.tagName.toLowerCase();
+    const inputType = (el.type || "").toLowerCase();
+    let finalVal = String(value);
+
+    if (tag === "input" && inputType === "number") {
+      finalVal = extractNumericValue(finalVal);
+      if (!finalVal) return false;
+    }
+
+    el.focus();
+
+    if (tag === "select") {
+      const normalizedTarget = finalVal.toLowerCase().trim();
+      const targetNum = extractNumericValue(finalVal);
+      let matchedOption = null;
+
+      for (const opt of Array.from(el.options)) {
+        if (!opt.value && !opt.text) continue;
+        const optText = (opt.text || "").toLowerCase().trim();
+        const optVal = (opt.value || "").toLowerCase().trim();
+        if (optText === normalizedTarget || optVal === normalizedTarget) {
+          matchedOption = opt;
+          break;
+        }
+      }
+
+      if (!matchedOption) {
+        for (const opt of Array.from(el.options)) {
+          const optText = (opt.text || "").toLowerCase().trim();
+          const optVal = (opt.value || "").toLowerCase().trim();
+          if (
+            (normalizedTarget.length >= 2 &&
+              (optText.includes(normalizedTarget) ||
+                optVal.includes(normalizedTarget))) ||
+            (targetNum &&
+              (optText.includes(targetNum) || optVal === targetNum))
+          ) {
+            matchedOption = opt;
+            break;
+          }
+        }
+      }
+
+      if (!matchedOption) return false;
+
+      const selectDesc = Object.getOwnPropertyDescriptor(
+        window.HTMLSelectElement.prototype,
+        "value"
+      );
+      if (selectDesc && selectDesc.set) {
+        selectDesc.set.call(el, matchedOption.value);
+      } else {
+        el.value = matchedOption.value;
+      }
+    } else {
+      const proto =
+        tag === "textarea"
+          ? window.HTMLTextAreaElement.prototype
+          : window.HTMLInputElement.prototype;
+      const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+
+      if (descriptor && descriptor.set) {
+        descriptor.set.call(el, finalVal);
+      } else {
+        el.value = finalVal;
+      }
+    }
+
+    // Dispatch full event lifecycle for React, Vue, Angular, and Workday controlled inputs
+    const inputEvent =
+      typeof InputEvent === "function"
+        ? new InputEvent("input", {
+            bubbles: true,
+            composed: true,
+            data: finalVal,
+            inputType: "insertText",
+          })
+        : new Event("input", { bubbles: true, composed: true });
+
+    el.dispatchEvent(inputEvent);
+    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("blur", { bubbles: true, composed: true }));
+
+    // Subtle visual highlight confirming autofill
+    el.style.boxShadow = "0 0 0 2px rgba(79, 70, 229, 0.36)";
+    el.style.backgroundColor = "#f5f3ff";
+
+    return true;
+  }
+
+  function resolveValueForControl(el, hint, profile) {
+    const tag = el.tagName.toLowerCase();
+    const type = (el.type || "text").toLowerCase();
+
+    if (tag === "textarea") {
+      if (
+        /skill|tech.?stack|keyword|tool/.test(hint) &&
+        !/cover|letter|summary|why|note|about|bio|additional|message/.test(hint)
+      ) {
+        return { key: "skills", value: profile.skills };
+      }
+      if (
+        /cover|letter|summary|why|note|about|bio|additional|message|introduce|pitch|comment/.test(
+          hint
+        ) ||
+        hint.trim().length > 0
+      ) {
+        return { key: "coverLetter", value: profile.coverLetter };
+      }
+      return null;
+    }
+
+    if (tag === "select") {
+      if (/graduat|pass.?out|class.?of|completion.?year|end.?year/.test(hint)) {
+        return { key: "graduationYear", value: profile.graduationYear };
+      }
+      if (/notice|joining|availab|start.?date/.test(hint)) {
+        return { key: "noticePeriod", value: profile.noticePeriod };
+      }
+      if (/experience|years|yoe|work.?exp|total.?exp/.test(hint)) {
+        return { key: "experience", value: profile.experience };
+      }
+      if (/location|city|state|region/.test(hint) && !/country.?code/.test(hint)) {
+        return { key: "location", value: profile.location };
+      }
+      return null;
+    }
+
+    // <input> matching
+    if (type === "email" || /e-?mail/.test(hint)) {
+      return { key: "email", value: profile.email };
+    }
+    if (
+      type === "tel" ||
+      (/phone|mobile|contact.?number|whatsapp|cell|telephone/.test(hint) &&
+        !/country.?code|extension/.test(hint))
+    ) {
+      return { key: "phone", value: profile.phone };
+    }
+    if (/linkedin/.test(hint)) {
+      return { key: "linkedin", value: profile.linkedin };
+    }
+    if (/github|git.?hub/.test(hint)) {
+      return { key: "github", value: profile.github };
+    }
+    if (
+      /portfolio|website|personal.?url|personal.?site|homepage|web.?url|blog|other.?website/.test(
+        hint
+      )
+    ) {
+      return { key: "portfolio", value: profile.portfolio || profile.github };
+    }
+    if (
+      /first.?name|given.?name|fname|legalnamesection_firstname|name_first/.test(
+        hint
+      )
+    ) {
+      return { key: "firstName", value: profile.firstName || profile.fullName };
+    }
+    if (
+      /last.?name|family.?name|surname|lname|legalnamesection_lastname|name_last/.test(
+        hint
+      )
+    ) {
+      return { key: "lastName", value: profile.lastName };
+    }
+    if (
+      /(full.?name|candidate.?name|applicant.?name|your.?name|\bname\b)/.test(
+        hint
+      ) &&
+      !/company|employer|school|university|college|institute|ref|project|user|manager|supervisor|emergency|middle|file/.test(
+        hint
+      )
+    ) {
+      return { key: "fullName", value: profile.fullName };
+    }
+    if (
+      /graduat|pass.?out|year.?of.?pass|class.?of|completion.?year|expected.?grad/.test(
+        hint
+      )
+    ) {
+      return { key: "graduationYear", value: profile.graduationYear };
+    }
+    if (
+      /college|university|school|institute|institution|education|campus|alma.?mater/.test(
+        hint
+      )
+    ) {
+      return { key: "college", value: profile.college };
+    }
+    if (
+      /notice.?period|serving.?notice|days.?to.?join|joining.?time|availability|when.?can.?you.?start/.test(
+        hint
+      )
+    ) {
+      return { key: "noticePeriod", value: profile.noticePeriod };
+    }
+    if (/experience|years.?of.?exp|yoe|work.?exp|total.?exp|relevant.?exp/.test(hint)) {
+      return { key: "experience", value: profile.experience };
+    }
+    if (
+      /location|current.?city|\bcity\b|preferred.?location|hometown|residing|where.?are.?you.?located|addresssection_city/.test(
+        hint
+      ) &&
+      !/zip|postal|pin.?code|street|country.?code/.test(hint)
+    ) {
+      return { key: "location", value: profile.location };
+    }
+    if (/headline|current.?title|job.?title|designation|current.?role/.test(hint)) {
+      return { key: "headline", value: profile.headline };
+    }
+    if (/skill|tech.?stack|competenc/.test(hint)) {
+      return { key: "skills", value: profile.skills };
+    }
+
+    return null;
+  }
+
+  function showToast(count, platform, fullName) {
+    if (!document.body || count <= 0) return;
+
+    const existing = document.getElementById("applypulse-autofill-toast");
+    if (existing) existing.remove();
+
+    const toast = document.createElement("div");
+    toast.id = "applypulse-autofill-toast";
+    toast.setAttribute("role", "status");
+    toast.style.cssText = [
+      "position:fixed",
+      "bottom:22px",
+      "right:22px",
+      "z-index:2147483647",
+      "background:#ffffff",
+      "color:#1d1d1f",
+      "border:1px solid rgba(79,70,229,0.28)",
+      "border-radius:9999px",
+      "padding:10px 18px",
+      "font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif",
+      "font-size:13px",
+      "font-weight:600",
+      "box-shadow:0 18px 40px -12px rgba(15,23,42,0.24)",
+      "display:flex",
+      "align-items:center",
+      "gap:10px",
+      "transition:opacity 0.25s ease",
+    ].join(";");
+
+    const badge = document.createElement("span");
+    badge.textContent = "⚡";
+    badge.style.cssText =
+      "display:inline-flex;width:24px;height:24px;border-radius:9999px;background:#4f46e5;color:#fff;align-items:center;justify-content:center;font-size:13px;flex-shrink:0;";
+
+    const msg = document.createElement("span");
+    msg.textContent = `ApplyPulse (${platform}): Filled ${count} field${
+      count === 1 ? "" : "s"
+    }${fullName ? ` for ${fullName}` : ""}`;
+
+    toast.appendChild(badge);
+    toast.appendChild(msg);
+    document.body.appendChild(toast);
+
+    setTimeout(() => {
+      toast.style.opacity = "0";
+      setTimeout(() => {
+        if (toast.parentNode) toast.parentNode.removeChild(toast);
+      }, 280);
+    }, 4200);
+  }
+
+  function runAutofill(rawProfile) {
+    const profile = normalizeProfile(rawProfile);
+    const controls = [];
+    collectFormControls(document, controls);
+
+    let filledCount = 0;
+    const filledFields = [];
+
+    for (const el of controls) {
+      if (!isElementVisible(el)) continue;
+      if (el.disabled || el.readOnly) continue;
+
+      const hint = getFieldHint(el);
+      const match = resolveValueForControl(el, hint, profile);
+      if (!match || !match.value) continue;
+
+      if (setNativeValue(el, match.value)) {
+        filledCount += 1;
+        filledFields.push(match.key);
+      }
+    }
+
+    const detectedPlatform = detectAtsPlatform();
+    if (filledCount > 0) {
+      showToast(filledCount, detectedPlatform, profile.fullName);
+    }
+
+    return {
+      ok: true,
+      filledCount,
+      detectedPlatform,
+      filledFields,
+    };
+  }
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || typeof message !== "object") return false;
+
+    if (message.type === "APPLYPULSE_AUTOFILL") {
+      try {
+        const result = runAutofill(message.profile);
+        sendResponse(result);
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err && err.message ? err.message : "Autofill failed",
+        });
+      }
+      return true;
+    }
+
+    if (message.type === "APPLYPULSE_DETECT_FORM") {
+      const controls = [];
+      collectFormControls(document, controls);
+      const visibleCount = controls.filter(isElementVisible).length;
+      sendResponse({
+        ok: true,
+        detectedPlatform: detectAtsPlatform(),
+        visibleControls: visibleCount,
+      });
+      return true;
+    }
+
+    return false;
+  });
+})();

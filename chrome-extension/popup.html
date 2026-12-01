@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ApplyPulse — AI Auto Apply &amp; ATS Autofill Copilot</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <!-- Top Editorial Header -->
+      <header class="header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+              <path
+                d="M13.2 2L4.5 13.4H11.4L10.3 22L19.5 10.6H12.5L13.2 2Z"
+                fill="currentColor"
+              />
+            </svg>
+          </div>
+          <div class="brand-copy">
+            <h1>ApplyPulse</h1>
+            <p>AI Auto Apply &amp; ATS Copilot</p>
+          </div>
+        </div>
+        <span id="siteBadge" class="site-badge">Ready</span>
+      </header>
+
+      <!-- 1-Click Primary Autofill Action Card -->
+      <section class="action-card">
+        <button id="autofillBtn" type="button" class="btn-primary">
+          <span class="btn-icon" aria-hidden="true">⚡</span>
+          <span>Autofill This Application</span>
+        </button>
+        <div id="statusBanner" class="status-banner" role="status" aria-live="polite" hidden></div>
+        <div class="ats-strip" aria-label="Supported ATS platforms">
+          <span>Workday</span>
+          <span>Greenhouse</span>
+          <span>Lever</span>
+          <span>Ashby</span>
+          <span>SmartRecruiters</span>
+          <span>LinkedIn</span>
+          <span>Naukri</span>
+          <span>Indeed</span>
+        </div>
+      </section>
+
+      <!-- Tab Switcher -->
+      <nav class="tabs" role="tablist" aria-label="Candidate profile sections">
+        <button
+          id="tabBasicBtn"
+          type="button"
+          class="tab-btn is-active"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panelBasic"
+        >
+          Profile &amp; Links
+        </button>
+        <button
+          id="tabCareerBtn"
+          type="button"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panelCareer"
+        >
+          Education &amp; Work
+        </button>
+      </nav>
+
+      <!-- Candidate Profile Form -->
+      <form id="profileForm" class="profile-form" autocomplete="off">
+        <!-- Tab 1: Basic & Links -->
+        <div id="panelBasic" class="tab-panel is-active" role="tabpanel" aria-labelledby="tabBasicBtn">
+          <div class="field">
+            <label for="fullName">Full Name</label>
+            <input
+              id="fullName"
+              name="fullName"
+              type="text"
+              placeholder="e.g. Aarav Sharma"
+            />
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="email">Email</label>
+              <input
+                id="email"
+                name="email"
+                type="email"
+                placeholder="aarav@example.com"
+              />
+            </div>
+            <div class="field">
+              <label for="phone">Phone</label>
+              <input
+                id="phone"
+                name="phone"
+                type="tel"
+                placeholder="+91 98765 43210"
+              />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="location">Location / City</label>
+            <input
+              id="location"
+              name="location"
+              type="text"
+              placeholder="Bengaluru, Karnataka, India"
+            />
+          </div>
+
+          <div class="field">
+            <label for="linkedin">LinkedIn URL</label>
+            <input
+              id="linkedin"
+              name="linkedin"
+              type="url"
+              placeholder="https://linkedin.com/in/your-profile"
+            />
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="github">GitHub URL</label>
+              <input
+                id="github"
+                name="github"
+                type="url"
+                placeholder="https://github.com/username"
+              />
+            </div>
+            <div class="field">
+              <label for="portfolio">Portfolio / Site</label>
+              <input
+                id="portfolio"
+                name="portfolio"
+                type="url"
+                placeholder="https://yourportfolio.dev"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Education, Experience & Cover Letter -->
+        <div id="panelCareer" class="tab-panel" role="tabpanel" aria-labelledby="tabCareerBtn" hidden>
+          <div class="field">
+            <label for="college">College / University</label>
+            <input
+              id="college"
+              name="college"
+              type="text"
+              placeholder="e.g. NIT Surathkal — B.Tech CSE"
+            />
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="graduationYear">Graduation Year</label>
+              <input
+                id="graduationYear"
+                name="graduationYear"
+                type="text"
+                inputmode="numeric"
+                maxlength="4"
+                placeholder="2026"
+              />
+            </div>
+            <div class="field">
+              <label for="experience">Experience</label>
+              <input
+                id="experience"
+                name="experience"
+                type="text"
+                placeholder="0 years / 2 years"
+              />
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="noticePeriod">Notice Period</label>
+              <input
+                id="noticePeriod"
+                name="noticePeriod"
+                type="text"
+                placeholder="Immediate / 30 days"
+              />
+            </div>
+            <div class="field">
+              <label for="headline">Target Role / Title</label>
+              <input
+                id="headline"
+                name="headline"
+                type="text"
+                placeholder="Software Engineer"
+              />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="skills">Top Skills (comma-separated)</label>
+            <input
+              id="skills"
+              name="skills"
+              type="text"
+              placeholder="TypeScript, React, Node.js, Python, SQL"
+            />
+          </div>
+
+          <div class="field">
+            <label for="coverLetter">
+              Cover Letter / Summary
+              <span class="label-hint">(auto-generated if blank)</span>
+            </label>
+            <textarea
+              id="coverLetter"
+              name="coverLetter"
+              rows="3"
+              placeholder="Optional custom cover letter or pitch for ATS textareas..."
+            ></textarea>
+          </div>
+        </div>
+
+        <!-- Save Row -->
+        <div class="form-actions">
+          <button id="saveBtn" type="submit" class="btn-secondary">
+            Save Profile Locally
+          </button>
+          <span id="saveIndicator" class="save-indicator" aria-live="polite"></span>
+        </div>
+      </form>
+
+      <!-- Quick Links Footer -->
+      <footer class="footer">
+        <div class="quick-links">
+          <a
+            href="https://applypulse.in"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="quick-link"
+          >
+            <span>ApplyPulse Portal</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+          <a
+            href="https://applypulse.in/free-ats-resume-checker"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="quick-link quick-link-accent"
+          >
+            <span>Free ATS Resume Checker</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        </div>
+        <p class="privacy-note">
+          Stored 100% locally in Chrome · Zero remote tracking
+        </p>
+      </footer>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

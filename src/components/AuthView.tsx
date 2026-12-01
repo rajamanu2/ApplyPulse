@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Link from "next/link";
 import { motion } from "framer-motion";
 import {
   Briefcase,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { RN_CENTERS } from "@/lib/rn-centers";
 import { FullCalendarDatePicker } from "./FullCalendarDatePicker";
+import { SeoLandingSections } from "./SeoLandingSections";
 
 interface AuthViewProps {
   onSuccess: () => void;
@@ -301,7 +303,7 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
   }
 
   return (
-    <div className="min-h-screen w-full max-w-[100vw] overflow-x-hidden flex flex-col bg-[#f5f5f7]">
+    <div id="top" className="min-h-screen w-full max-w-[100vw] overflow-x-hidden flex flex-col bg-[#f5f5f7]">
       {/* Apple Frosted White Bootstrap 5 Navbar */}
       <nav className="navbar navbar-expand-lg navbar-light navbar-editorial sticky-top py-2">
         <div className="container-fluid px-4 lg:px-8 w-full">
@@ -379,6 +381,22 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
                 </button>
               </li>
               <li className="nav-item">
+                <Link
+                  href="/free-ats-resume-checker"
+                  className="nav-link text-nowrap text-indigo-700 fw-semibold"
+                >
+                  Free ATS Checker
+                </Link>
+              </li>
+              <li className="nav-item">
+                <Link
+                  href="/vs/fastapply"
+                  className="nav-link text-nowrap text-secondary"
+                >
+                  vs FastApply
+                </Link>
+              </li>
+              <li className="nav-item">
                 <button
                   type="button"
                   onClick={() => {
@@ -445,9 +463,9 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
               </div>
 
               <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-[#1d1d1f] leading-[1.08]">
-                One intelligent profile.{" "}
+                Auto apply for jobs across{" "}
                 <span className="text-indigo-600">
-                  Campus to Senior lateral offers.
+                  125+ portals with AI.
                 </span>
               </h1>
 
@@ -1107,6 +1125,8 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
           </div>
         </motion.div>
       </main>
+
+      <SeoLandingSections />
     </div>
   );
 }
