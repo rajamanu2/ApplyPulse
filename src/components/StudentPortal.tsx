@@ -178,6 +178,7 @@ interface JobItem {
   description: string;
   tags: string[];
   apply_url: string;
+  hr_email?: string;
   match_score: number;
   matched_skills: string[];
   application_status: string | null;
@@ -1858,19 +1859,25 @@ export function StudentPortal({
     const unappliedJobsNow = jobs.filter(
       (j) => !j.application_status || j.application_status === "queued"
     ).length;
+    const unappliedJobsWithEmail = jobs.filter(
+      (j) =>
+        (!j.application_status || j.application_status === "queued") &&
+        Boolean(j.hr_email && /@/.test(j.hr_email))
+    ).length;
     const unappliedHrNow = contacts.filter(
       (c) => !c.application_status || c.application_status === "queued"
     ).length;
-    const currentTotalUnapplied = unappliedJobsNow + unappliedHrNow;
-    const targetTotal = Math.max(currentTotalUnapplied, jobs.length, 1);
+    const realEmailBatchTarget = Math.min(25, Math.max(unappliedHrNow + unappliedJobsWithEmail, 1));
+    const currentTotalUnapplied = unappliedJobsWithEmail + unappliedHrNow;
+    const targetTotal = realEmailBatchTarget;
 
     setRunningAutopilot(true);
     setSwarmTargetCount(targetTotal);
     setSwarmCompletedCount(undefined);
     setSwarmSummary(
       currentTotalUnapplied === 0
-        ? `Syncing fresh live roles across ${JOB_PLATFORMS.length} websites & auto-applying 100%...`
-        : `Deploying 7 AI agents to auto-apply ${currentTotalUnapplied} jobs & HR contacts across ${JOB_PLATFORMS.length} websites...`
+        ? `Syncing fresh live roles & checking for new HR email contacts...`
+        : `Dispatching up to ${targetTotal} real HR outreach emails with your resume (${profile.resume_filename || "PDF"}) attached...`
     );
     setSwarmActive(true);
     const startedAt = Date.now();

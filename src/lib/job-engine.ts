@@ -9,6 +9,7 @@ import {
   extractRelevantTechForTarget,
   generateTailoredCoverLetter,
 } from "./cover-letter-engine";
+import { resolveCandidateResumeAttachment } from "./pdf-resume-builder";
 import {
   extractSkillsFromText,
   isCorruptedFieldValue,
@@ -2243,7 +2244,13 @@ export async function runAutoApplyWorkflow(
         }
 
         const liveDispatchedHrIds = new Set<number>();
-        const smtpBatch = contactsToApply.slice(0, 10);
+        const resumeAttachment = resolveCandidateResumeAttachment(
+          profile.user_id,
+          profile,
+          profile
+        );
+        const MAX_SMTP_BATCH = 25;
+        const smtpBatch = contactsToApply.slice(0, MAX_SMTP_BATCH);
 
         for (let hIdx = 0; hIdx < smtpBatch.length; hIdx++) {
           if (hIdx > 0) {
@@ -2272,7 +2279,9 @@ export async function runAutoApplyWorkflow(
             replyTo: profile.email,
             studentName: resolvedName,
             resumePath: profile.resume_path,
-            resumeFilename: profile.resume_filename,
+            resumeFilename: resumeAttachment.filename || profile.resume_filename,
+            resumeBuffer: resumeAttachment.bytes,
+            resumeContentType: resumeAttachment.contentType,
             studentSmtp:
               profile.smtp_verified && profile.smtp_user && profile.smtp_pass
                 ? {
@@ -2286,8 +2295,15 @@ export async function runAutoApplyWorkflow(
           });
 
           if (!mailRes.success) {
-            smtpNote = "Live HR outreach paused — mail dispatch unsuccessful.";
-            break;
+            const isAuthOrConnError =
+              /535|EAUTH|ETIMEDOUT|ECONNREFUSED|Invalid login|Username and Password not accepted|No email account connected/i.test(
+                mailRes.info
+              );
+            smtpNote = mailRes.info;
+            if (isAuthOrConnError) {
+              break;
+            }
+            continue;
           }
 
           if (existingQueuedHrIds.has(item.contact.id)) {
@@ -2322,6 +2338,96 @@ export async function runAutoApplyWorkflow(
           hrEmailsSent++;
           hrOutreachApplied++;
           jobsMatched++;
+        }
+
+        // Also send real emails for matched job-board listings that expose a valid HR email
+        const remainingJobEmailBudget = Math.max(0, MAX_SMTP_BATCH - smtpBatch.length);
+        if (!isHrOnlyFilter && remainingJobEmailBudget > 0 && allJobs.length > 0) {
+          const emailJobs = allJobs
+            .filter(
+              (j) =>
+                !existingAppliedJobIds.has(j.id) &&
+                j.hr_email &&
+                /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(j.hr_email.trim())
+            )
+            .map((job) => ({ job, ...scoreJobForStudent(job, profile) }))
+            .sort((a, b) => b.score - a.score)
+            .slice(0, remainingJobEmailBudget);
+
+          for (let jIdx = 0; jIdx < emailJobs.length; jIdx++) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            const { job, score, matchedSkills } = emailJobs[jIdx];
+            const generatedJob = generateTailoredCoverLetter(profile, {
+              company: job.company,
+              roleTitle: job.title,
+              jobDescription: job.description,
+              jobTags: job.tags,
+              location: job.location,
+              channel: "hr_email",
+            });
+            const mailRes = await sendHrEmail({
+              to: job.hr_email.trim(),
+              subject: generatedJob.subject,
+              body: generatedJob.body,
+              replyTo: profile.email,
+              studentName: resolvedName,
+              resumePath: profile.resume_path,
+              resumeFilename: resumeAttachment.filename || profile.resume_filename,
+              resumeBuffer: resumeAttachment.bytes,
+              resumeContentType: resumeAttachment.contentType,
+              studentSmtp:
+                profile.smtp_verified && profile.smtp_user && profile.smtp_pass
+                  ? {
+                      host: profile.smtp_host,
+                      port: profile.smtp_port,
+                      user: profile.smtp_user,
+                      pass: profile.smtp_pass,
+                    }
+                  : undefined,
+              googleOAuthUserId: profile.google_gmail_connected ? profile.user_id : undefined,
+            });
+            if (!mailRes.success) {
+              const isAuthOrConnError =
+                /535|EAUTH|ETIMEDOUT|ECONNREFUSED|Invalid login|Username and Password not accepted/i.test(
+                  mailRes.info
+                );
+              if (isAuthOrConnError) break;
+              continue;
+            }
+            const jobSkillsJson = JSON.stringify(
+              generatedJob.relevantTech.length > 0 ? generatedJob.relevantTech : matchedSkills
+            );
+            if (existingQueuedJobIds.has(job.id)) {
+              updateQueuedApp.run(
+                generatedJob.body,
+                generatedJob.subject,
+                jobSkillsJson,
+                mailRes.info,
+                profile.user_id,
+                job.id
+              );
+            } else {
+              insertApp.run(
+                profile.user_id,
+                job.id,
+                null,
+                job.company,
+                job.title,
+                "hr_email",
+                score,
+                jobSkillsJson,
+                generatedJob.body,
+                generatedJob.subject,
+                "applied",
+                job.apply_url,
+                job.hr_email.trim(),
+                mailRes.info
+              );
+            }
+            hrEmailsSent++;
+            campusApplied++;
+            jobsMatched++;
+          }
         }
 
         if (specificStudentId && hrOutreachApplied > 0) {
