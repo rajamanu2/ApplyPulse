@@ -540,6 +540,9 @@ export async function PATCH(request: Request) {
     const body = (await request.json()) as {
       id?: number;
       jobId?: number;
+      company?: string;
+      roleTitle?: string;
+      applyUrl?: string;
       status?: string;
       confirmExternalSubmission?: boolean;
       hr_replied?: boolean;
@@ -564,7 +567,7 @@ export async function PATCH(request: Request) {
       "failed",
     ]);
 
-    if (!body.id && !body.jobId) {
+    if (!body.id && !body.jobId && !(body.company && body.roleTitle)) {
       return NextResponse.json({ error: "Application id or jobId is required" }, { status: 400 });
     }
     if (
@@ -603,24 +606,54 @@ export async function PATCH(request: Request) {
               .get(body.jobId, user.id);
     }
 
-    if (!existing && body.jobId && body.jobId > 0 && user.role === "student") {
+    if (!existing && body.company && body.roleTitle) {
+      existing =
+        user.role === "admin"
+          ? db
+              .prepare(
+                "SELECT * FROM applications WHERE LOWER(company) = LOWER(?) AND LOWER(role_title) = LOWER(?) ORDER BY id DESC LIMIT 1"
+              )
+              .get(body.company.trim(), body.roleTitle.trim())
+          : db
+              .prepare(
+                "SELECT * FROM applications WHERE LOWER(company) = LOWER(?) AND LOWER(role_title) = LOWER(?) AND student_id = ? ORDER BY id DESC LIMIT 1"
+              )
+              .get(body.company.trim(), body.roleTitle.trim(), user.id);
+    }
+
+    if (!existing && user.role === "student" && (Number(body.jobId || 0) > 0 || (body.company && body.roleTitle))) {
       const canCreateExternal =
         requestedStatus === "external_opened" ||
         (Boolean(requestedStatus && SUBMITTED_STATUSES_SET.has(requestedStatus)) &&
           body.confirmExternalSubmission === true);
       if (canCreateExternal) {
-        const job = db
-          .prepare("SELECT id, company, title, apply_url, hr_email, category FROM jobs WHERE id = ?")
-          .get(body.jobId) as
-          | {
-              id: number;
-              company: string;
-              title: string;
-              apply_url: string | null;
-              hr_email: string | null;
-              category: string | null;
-            }
-          | undefined;
+        const dbJob =
+          body.jobId && body.jobId > 0
+            ? (db
+                .prepare("SELECT id, company, title, apply_url, hr_email, category FROM jobs WHERE id = ?")
+                .get(body.jobId) as
+                | {
+                    id: number;
+                    company: string;
+                    title: string;
+                    apply_url: string | null;
+                    hr_email: string | null;
+                    category: string | null;
+                  }
+                | undefined)
+            : undefined;
+        const job =
+          dbJob ??
+          (body.company && body.roleTitle
+            ? {
+                id: Number(body.jobId || 0) || null,
+                company: body.company.trim(),
+                title: body.roleTitle.trim(),
+                apply_url: body.applyUrl || "",
+                hr_email: "",
+                category: "",
+              }
+            : undefined);
         if (job) {
           const nowIsoCreate = new Date().toISOString();
           const isConfirmedCreate =
@@ -661,7 +694,7 @@ export async function PATCH(request: Request) {
               userId: user.id,
               data: {
                 applicationId: createdId,
-                jobId: job.id,
+                jobId: Number(job.id || 0),
                 status: createStatus,
                 verified_submission: Boolean(createVerified),
               },

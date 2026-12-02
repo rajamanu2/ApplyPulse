@@ -2420,6 +2420,9 @@ export function StudentPortal({
           body: JSON.stringify({
             id: item.applicationId,
             jobId: item.jobId,
+            company: item.company,
+            roleTitle: item.roleTitle,
+            applyUrl: item.applyUrl,
             status: "external_opened",
           }),
         });
@@ -2431,9 +2434,15 @@ export function StudentPortal({
         }
       } else if (item.jobId > 0) {
         const openRes = await fetch("/api/applications", {
-          method: "POST",
+          method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ jobId: item.jobId, status: "external_opened" }),
+          body: JSON.stringify({
+            jobId: item.jobId,
+            company: item.company,
+            roleTitle: item.roleTitle,
+            applyUrl: item.applyUrl,
+            status: "external_opened",
+          }),
         });
         if (openRes.ok) {
           const openData = await openRes.json().catch(() => ({}));
@@ -2536,36 +2545,19 @@ export function StudentPortal({
     if (!cockpitItem) return;
     setCockpitConfirmBusy(true);
     try {
-      const usePost = cockpitItem.applicationId <= 0 && cockpitItem.jobId > 0;
-      let res = await fetch("/api/applications", {
-        method: usePost ? "POST" : "PATCH",
+      const res = await fetch("/api/applications", {
+        method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          usePost
-            ? {
-                jobId: cockpitItem.jobId,
-                status: "applied",
-                confirmExternalSubmission: true,
-              }
-            : {
-                id: cockpitItem.applicationId,
-                jobId: cockpitItem.jobId,
-                status: "applied",
-                confirmExternalSubmission: true,
-              }
-        ),
+        body: JSON.stringify({
+          id: cockpitItem.applicationId > 0 ? cockpitItem.applicationId : undefined,
+          jobId: cockpitItem.jobId > 0 ? cockpitItem.jobId : undefined,
+          company: cockpitItem.company,
+          roleTitle: cockpitItem.roleTitle,
+          applyUrl: cockpitItem.applyUrl,
+          status: "applied",
+          confirmExternalSubmission: true,
+        }),
       });
-      if (!usePost && res.status === 404 && cockpitItem.jobId > 0) {
-        res = await fetch("/api/applications", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            jobId: cockpitItem.jobId,
-            status: "applied",
-            confirmExternalSubmission: true,
-          }),
-        });
-      }
       if (res.ok) {
         notify(`✓ Confirmed submission for ${cockpitItem.company}!`, "success");
         setExternalApplyQueue((prev) =>
@@ -2590,36 +2582,19 @@ export function StudentPortal({
     if (!confirmingExternalApp) return;
     setConfirmingExternalBusy(true);
     try {
-      const usePost = confirmingExternalApp.id <= 0 && Boolean(confirmingExternalApp.jobId);
-      let res = await fetch("/api/applications", {
-        method: usePost ? "POST" : "PATCH",
+      const res = await fetch("/api/applications", {
+        method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          usePost
-            ? {
-                jobId: confirmingExternalApp.jobId,
-                status: "applied",
-                confirmExternalSubmission: true,
-              }
-            : {
-                id: confirmingExternalApp.id,
-                jobId: confirmingExternalApp.jobId,
-                status: "applied",
-                confirmExternalSubmission: true,
-              }
-        ),
+        body: JSON.stringify({
+          id: confirmingExternalApp.id > 0 ? confirmingExternalApp.id : undefined,
+          jobId: confirmingExternalApp.jobId || undefined,
+          company: confirmingExternalApp.company,
+          roleTitle: confirmingExternalApp.role_title,
+          applyUrl: confirmingExternalApp.apply_url,
+          status: "applied",
+          confirmExternalSubmission: true,
+        }),
       });
-      if (!usePost && res.status === 404 && confirmingExternalApp.jobId) {
-        res = await fetch("/api/applications", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            jobId: confirmingExternalApp.jobId,
-            status: "applied",
-            confirmExternalSubmission: true,
-          }),
-        });
-      }
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(
