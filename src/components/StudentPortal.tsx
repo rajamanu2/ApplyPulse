@@ -502,6 +502,26 @@ export function StudentPortal({
     apply_url?: string;
   } | null>(null);
   const [confirmingExternalBusy, setConfirmingExternalBusy] = useState(false);
+  const [cockpitItem, setCockpitItem] = useState<{
+    applicationId: number;
+    jobId: number;
+    company: string;
+    roleTitle: string;
+    applyUrl: string;
+    atsPlatform?: string;
+    coverLetter?: string;
+  } | null>(null);
+  const [cockpitLoading, setCockpitLoading] = useState(false);
+  const [cockpitData, setCockpitData] = useState<{
+    atsPlatform: string;
+    resumeFilename: string;
+    resumeDownloadUrl: string;
+    coreFields: Array<{ key: string; label: string; value: string }>;
+    questions: Array<{ id: string; label: string; required: boolean; answer: string }>;
+    coverLetter: string;
+  } | null>(null);
+  const [copiedCockpitKey, setCopiedCockpitKey] = useState<string | null>(null);
+  const [cockpitConfirmBusy, setCockpitConfirmBusy] = useState(false);
   const [previewApp, setPreviewApp] = useState<ApplicationItem | null>(null);
 
   const [trackApp, setTrackApp] = useState<ApplicationItem | null>(null);
@@ -2375,6 +2395,144 @@ export function StudentPortal({
 
     for (const item of batch) {
       await launchExternalSiteApply(item);
+    }
+  }
+
+  async function openExternalApplyCockpit(item: {
+    applicationId: number;
+    jobId: number;
+    company: string;
+    roleTitle: string;
+    applyUrl: string;
+    atsPlatform?: string;
+    coverLetter?: string;
+  }) {
+    setCockpitItem(item);
+    setCockpitLoading(true);
+    setCockpitData(null);
+
+    // Record external_opened without inflating verified submitted counts
+    try {
+      if (item.applicationId > 0) {
+        await fetch("/api/applications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: item.applicationId, status: "external_opened" }),
+        });
+      } else if (item.jobId > 0) {
+        await fetch("/api/applications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jobId: item.jobId, status: "external_opened" }),
+        });
+      }
+    } catch {
+      // non-fatal
+    }
+
+    try {
+      const res = await fetch("/api/student/external-prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobId: item.jobId,
+          applicationId: item.applicationId,
+          applyUrl: item.applyUrl,
+          company: item.company,
+          roleTitle: item.roleTitle,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setCockpitData({
+          atsPlatform: data.atsPlatform || item.atsPlatform || "External Career Site",
+          resumeFilename: data.resumeFilename || profile.resume_filename || "",
+          resumeDownloadUrl: data.resumeDownloadUrl || `/api/student/resume/${user.id}`,
+          coreFields: Array.isArray(data.coreFields) ? data.coreFields : [],
+          questions: Array.isArray(data.questions) ? data.questions : [],
+          coverLetter: data.coverLetter || item.coverLetter || "",
+        });
+      }
+    } catch {
+      // fallback minimal cockpit
+      setCockpitData({
+        atsPlatform: item.atsPlatform || "External Career Site",
+        resumeFilename: profile.resume_filename || "",
+        resumeDownloadUrl: `/api/student/resume/${user.id}`,
+        coreFields: [
+          { key: "fullName", label: "Full Name", value: profile.full_name || user.full_name || "" },
+          { key: "email", label: "Email Address", value: profile.email || user.email || "" },
+          { key: "phone", label: "Phone Number", value: profile.phone || user.phone || "" },
+          { key: "linkedin", label: "LinkedIn Profile", value: profile.linkedin_url || user.linkedin_url || "" },
+        ].filter((f) => Boolean(f.value)),
+        questions: [],
+        coverLetter: item.coverLetter || "",
+      });
+    } finally {
+      setCockpitLoading(false);
+    }
+    void loadData(false);
+  }
+
+  function openDockedExternalWindow(url: string) {
+    if (typeof window === "undefined" || !url) return;
+    const w = Math.max(520, Math.floor((window.screen?.availWidth || 1280) * 0.5));
+    const h = Math.max(640, window.screen?.availHeight || 820);
+    const left = Math.max(0, (window.screen?.availWidth || 1280) - w);
+    window.open(
+      normalizeExternalUrl(url),
+      "applypulse_external_form",
+      `popup=yes,width=${w},height=${h},left=${left},top=0,resizable=yes,scrollbars=yes`
+    );
+  }
+
+  function copyCockpitValue(key: string, value: string) {
+    if (typeof navigator !== "undefined" && navigator.clipboard && value) {
+      void navigator.clipboard.writeText(value).catch(() => null);
+      setCopiedCockpitKey(key);
+      setTimeout(() => setCopiedCockpitKey((prev) => (prev === key ? null : prev)), 1800);
+    }
+  }
+
+  async function confirmCockpitSubmitted() {
+    if (!cockpitItem) return;
+    setCockpitConfirmBusy(true);
+    try {
+      const usePost = cockpitItem.applicationId <= 0 && cockpitItem.jobId > 0;
+      const res = await fetch("/api/applications", {
+        method: usePost ? "POST" : "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          usePost
+            ? {
+                jobId: cockpitItem.jobId,
+                status: "applied",
+                confirmExternalSubmission: true,
+              }
+            : {
+                id: cockpitItem.applicationId,
+                status: "applied",
+                confirmExternalSubmission: true,
+              }
+        ),
+      });
+      if (res.ok) {
+        notify(`✓ Confirmed submission for ${cockpitItem.company}!`, "success");
+        setExternalApplyQueue((prev) =>
+          prev.filter(
+            (q) => q.jobId !== cockpitItem.jobId && q.applicationId !== cockpitItem.applicationId
+          )
+        );
+        setCockpitItem(null);
+        setCockpitData(null);
+        await loadData();
+        void backupVaultToBrowser();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        notify(err.error || "Could not confirm submission", "error");
+      }
+    } finally {
+      setCockpitConfirmBusy(false);
     }
   }
 
@@ -6676,14 +6834,25 @@ export function StudentPortal({
                             {item.roleTitle}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void launchExternalSiteApply(item)}
-                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#1d1d1f] hover:bg-black text-white text-xs font-semibold cursor-pointer"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          Open Site &amp; Mark Opened
-                        </button>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void openExternalApplyCockpit(item)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            Guided Cockpit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void launchExternalSiteApply(item)}
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-[#1d1d1f] hover:bg-black text-white text-xs font-semibold cursor-pointer"
+                            title="Open site directly in a new tab & copy cover letter"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Open
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -10365,6 +10534,196 @@ export function StudentPortal({
           </div>
         </div>
       )}
+      {/* MODAL: In-App Swarm External-Apply Cockpit (Zero-Extension Guided Flow + Docked Window) */}
+      {cockpitItem && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bento-card rounded-[28px] max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="p-5 sm:p-6 border-b border-black/5 flex items-start justify-between gap-3 bg-gradient-to-r from-indigo-50/70 via-white to-emerald-50/50">
+              <div className="min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
+                  <Sparkles className="w-3.5 h-3.5" /> In-App Swarm Apply Cockpit ·{" "}
+                  {cockpitData?.atsPlatform || cockpitItem.atsPlatform || "External ATS"}
+                </div>
+                <h3 className="text-lg font-extrabold text-[#1d1d1f] truncate mt-0.5">
+                  {cockpitItem.company} — {cockpitItem.roleTitle}
+                </h3>
+                <p className="text-xs text-[#52525b] mt-0.5">
+                  All fields, screening answers, and JD-tailored cover letter are pre-filled below. Open the docked side-by-side window to submit, then confirm here.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCockpitItem(null);
+                  setCockpitData(null);
+                }}
+                className="p-1.5 rounded-full hover:bg-black/5 text-[#6e6e73] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 sm:p-6 overflow-y-auto space-y-4 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openDockedExternalWindow(cockpitItem.applyUrl)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full btn-indigo text-xs font-bold cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open Docked Side-by-Side Form
+                </button>
+                {cockpitData?.resumeDownloadUrl && (
+                  <a
+                    href={cockpitData.resumeDownloadUrl}
+                    download={cockpitData.resumeFilename || "Resume.pdf"}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#f5f5f7] hover:bg-black/10 text-xs font-semibold text-[#1d1d1f] text-decoration-none"
+                  >
+                    <Download className="w-3.5 h-3.5 text-indigo-600" />
+                    {cockpitData.resumeFilename || "Download Resume"}
+                  </a>
+                )}
+              </div>
+
+              {cockpitLoading ? (
+                <div className="rounded-2xl bg-[#f5f5f7] p-6 text-center text-xs text-[#52525b]">
+                  Scanning external job form &amp; drafting answers from your resume + JD...
+                </div>
+              ) : cockpitData ? (
+                <>
+                  {/* Pre-Filled Core Fields */}
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#6e6e73]">
+                      1-Click Copy Core Fields
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {cockpitData.coreFields.map((field) => (
+                        <div
+                          key={field.key}
+                          className="rounded-xl border border-black/10 bg-white px-3 py-2 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-bold text-[#6e6e73] uppercase">
+                              {field.label}
+                            </div>
+                            <div className="text-xs font-semibold text-[#1d1d1f] truncate">
+                              {field.value}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => copyCockpitValue(field.key, field.value)}
+                            className="px-2.5 py-1 rounded-lg bg-[#f5f5f7] hover:bg-indigo-50 text-[11px] font-semibold text-[#1d1d1f] cursor-pointer shrink-0"
+                          >
+                            {copiedCockpitKey === field.key ? "Copied!" : "Copy"}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Extracted Screening Questions */}
+                  {cockpitData.questions.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-[#6e6e73]">
+                        Screening Questions &amp; AI Drafted Answers
+                      </div>
+                      <div className="space-y-2">
+                        {cockpitData.questions.map((q) => (
+                          <div
+                            key={q.id}
+                            className="rounded-xl border border-black/10 bg-[#fafafa] p-3 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-[#1d1d1f]">
+                                {q.label}
+                                {q.required ? " *" : ""}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => copyCockpitValue(q.id, q.answer)}
+                                className="px-2.5 py-1 rounded-lg bg-white border border-black/10 hover:bg-indigo-50 text-[11px] font-semibold text-[#1d1d1f] cursor-pointer shrink-0"
+                              >
+                                {copiedCockpitKey === q.id ? "Copied!" : "Copy"}
+                              </button>
+                            </div>
+                            <textarea
+                              value={q.answer}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCockpitData((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        questions: prev.questions.map((item) =>
+                                          item.id === q.id ? { ...item, answer: val } : item
+                                        ),
+                                      }
+                                    : null
+                                );
+                              }}
+                              rows={2}
+                              className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-xs text-[#1d1d1f]"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* JD-Tailored Cover Letter */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#6e6e73]">
+                        JD-Tailored Cover Letter
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyCockpitValue("coverLetter", cockpitData.coverLetter)}
+                        className="px-2.5 py-1 rounded-lg bg-[#f5f5f7] hover:bg-indigo-50 text-[11px] font-semibold text-[#1d1d1f] cursor-pointer"
+                      >
+                        {copiedCockpitKey === "coverLetter" ? "Copied!" : "Copy Cover Letter"}
+                      </button>
+                    </div>
+                    <textarea
+                      value={cockpitData.coverLetter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCockpitData((prev) => (prev ? { ...prev, coverLetter: val } : null));
+                      }}
+                      rows={5}
+                      className="w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-xs text-[#1d1d1f]"
+                    />
+                  </div>
+                </>
+              ) : null}
+            </div>
+
+            <div className="p-4 sm:p-5 border-t border-black/5 bg-[#f9fafb] flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCockpitItem(null);
+                  setCockpitData(null);
+                }}
+                className="px-4 py-2 rounded-full bg-white border border-black/10 text-xs font-semibold text-[#1d1d1f] cursor-pointer"
+              >
+                Keep in Pending
+              </button>
+              <button
+                type="button"
+                disabled={cockpitConfirmBusy}
+                onClick={() => void confirmCockpitSubmitted()}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {cockpitConfirmBusy ? "Confirming..." : "✓ Confirm Submitted to ApplyPulse"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: Confirm External Website Submission */}
       {confirmingExternalApp && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
