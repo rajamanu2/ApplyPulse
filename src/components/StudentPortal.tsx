@@ -280,6 +280,47 @@ type TabKey =
   | "billing"
   | "settings";
 
+function formatEmailBodyParagraphs(rawText: string): string[] {
+  const normalized = (rawText || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/[\u00a0\t]+/g, " ")
+    .trim();
+  if (!normalized) return ["No additional text content."];
+
+  const blocks = normalized
+    .split(/\n\s*\n+/)
+    .map((b) =>
+      b
+        .split("\n")
+        .map((line) => line.replace(/ {2,}/g, " ").trim())
+        .filter(Boolean)
+    )
+    .filter((lines) => lines.length > 0);
+
+  const paragraphs: string[] = [];
+  for (const lines of blocks) {
+    let current = "";
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/\s+([.,!?;:])(?=\s|$)/g, "$1");
+      const isBullet = /^([•\-*]|\d+[.)])\s+/.test(line);
+      const isGreetingOrClosing =
+        /^(dear|hi|hello|greetings|regards|best|warm regards|sincerely|thanks|thank you)\b/i.test(line);
+
+      if (!current) {
+        current = line;
+      } else if (isBullet || isGreetingOrClosing || /[,:!?]$/.test(current)) {
+        paragraphs.push(current);
+        current = line;
+      } else {
+        current = `${current} ${line}`;
+      }
+    }
+    if (current) paragraphs.push(current);
+  }
+
+  return paragraphs.length > 0 ? paragraphs : ["No additional text content."];
+}
+
 function GoogleIcon({ className = "w-4 h-4" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
@@ -9116,8 +9157,14 @@ export function StudentPortal({
                         )}
 
                         {/* Full Email Body Text Inside ApplyPulse */}
-                        <div className="rounded-2xl bg-[#f5f5f7] p-5 text-xs sm:text-sm text-[#1d1d1f] whitespace-pre-wrap leading-relaxed max-h-[380px] overflow-y-auto font-sans">
-                          {activeMsg.body_text || activeMsg.snippet || "No additional text content."}
+                        <div className="rounded-2xl bg-[#f8fafc] border border-black/8 p-5 sm:p-6 text-xs sm:text-sm text-[#1d1d1f] leading-relaxed space-y-3 max-h-[420px] overflow-y-auto font-sans break-words">
+                          {formatEmailBodyParagraphs(
+                            activeMsg.body_text || activeMsg.snippet || "No additional text content."
+                          ).map((para, idx) => (
+                            <p key={idx} className="m-0 text-left">
+                              {para}
+                            </p>
+                          ))}
                         </div>
 
                         {/* Action Bar */}
@@ -9139,7 +9186,7 @@ export function StudentPortal({
                             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold cursor-pointer disabled:opacity-60"
                           >
                             <Calendar className="w-3.5 h-3.5 text-emerald-700" />
-                            {downloadingIcs ? "Building .ics..." : "📅 Add Interview to Calendar (.ics)"}
+                            {downloadingIcs ? "Building .ics..." : "Add Interview to Calendar (.ics)"}
                           </button>
 
                           {linkedTrackerApp && (
