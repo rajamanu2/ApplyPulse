@@ -630,7 +630,7 @@ export async function PATCH(request: Request) {
         const dbJob =
           body.jobId && body.jobId > 0
             ? (db
-                .prepare("SELECT id, company, title, apply_url, hr_email, category FROM jobs WHERE id = ?")
+                .prepare("SELECT id, company, title, apply_url, hr_email FROM jobs WHERE id = ?")
                 .get(body.jobId) as
                 | {
                     id: number;
@@ -638,22 +638,25 @@ export async function PATCH(request: Request) {
                     title: string;
                     apply_url: string | null;
                     hr_email: string | null;
-                    category: string | null;
                   }
                 | undefined)
             : undefined;
         const job =
-          dbJob ??
-          (body.company && body.roleTitle
+          dbJob
             ? {
-                id: Number(body.jobId || 0) || null,
-                company: body.company.trim(),
-                title: body.roleTitle.trim(),
-                apply_url: body.applyUrl || "",
-                hr_email: "",
+                ...dbJob,
                 category: "",
               }
-            : undefined);
+            : body.company && body.roleTitle
+              ? {
+                  id: Number(body.jobId || 0) || null,
+                  company: body.company.trim(),
+                  title: body.roleTitle.trim(),
+                  apply_url: body.applyUrl || "",
+                  hr_email: "",
+                  category: "",
+                }
+              : undefined;
         if (job) {
           const nowIsoCreate = new Date().toISOString();
           const isConfirmedCreate =
