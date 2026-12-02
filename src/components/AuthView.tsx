@@ -25,6 +25,7 @@ import {
 import { RN_CENTERS } from "@/lib/rn-centers";
 import { FullCalendarDatePicker } from "./FullCalendarDatePicker";
 import { SeoLandingSections } from "./SeoLandingSections";
+import { HeroPortalTicker, JobPortalsMarquee } from "./JobPortalsMarquee";
 import {
   ApplyPulseEmblem,
   SakugaActionButton,
@@ -81,9 +82,6 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
   const [forgotCode, setForgotCode] = useState("");
   const [forgotNewPass, setForgotNewPass] = useState("");
   const [forgotConfirmPass, setForgotConfirmPass] = useState("");
-  const [forgotDelivery, setForgotDelivery] = useState<"email_sent" | "instant_verified" | null>(null);
-  const [forgotGeneratedCode, setForgotGeneratedCode] = useState<string | null>(null);
-  const [forgotAccountName, setForgotAccountName] = useState<string | null>(null);
   const [forgotLoading, setForgotLoading] = useState(false);
 
   // Passout Student fields
@@ -111,8 +109,6 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
     configured?: boolean;
     callbackUrl?: string;
   } | null>(null);
-  const [showGoogleSetupTip, setShowGoogleSetupTip] = useState(false);
-  const [copiedCallback, setCopiedCallback] = useState(false);
 
   useEffect(() => {
     fetch("/api/public/stats")
@@ -161,7 +157,7 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
       const track = mode === "register" ? candidateTrack : "student_passout";
       window.location.href = `/api/auth/google?intent=login&track=${track}&gmail=1`;
     } else {
-      setShowGoogleSetupTip((prev) => !prev);
+      notify("Google OAuth is not configured on this deployment.", "info");
     }
   }
 
@@ -182,22 +178,10 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
         setForgotResetToken(data.resetToken || "");
-        setForgotDelivery(data.delivery || "email_sent");
-        if (data.verificationCode) {
-          setForgotGeneratedCode(String(data.verificationCode));
-        }
-        if (data.accountName) {
-          setForgotAccountName(String(data.accountName));
-        }
         setForgotStep(2);
-        notify(
-          data.delivery === "email_sent"
-            ? `6-digit reset code sent to ${clean}!`
-            : "Verification code ready! Enter it below to set a new password.",
-          "success"
-        );
+        notify(`6-digit reset code sent to ${clean}!`, "success");
       } else {
-        notify(data.error || "No account found with this email address.", "error");
+        notify(data.error || "Unable to send reset code for this email address.", "error");
       }
     } catch {
       notify("Failed to request password reset code.", "error");
@@ -531,6 +515,9 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
             </div>
           </div>
 
+          {/* Above-the-fold Moving Job Portal Logos Ticker */}
+          <HeroPortalTicker />
+
           {/* 4 Editorial Bento Feature Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 min-w-0">
             <div className="bento-card bento-card-hover rounded-3xl p-4 sm:p-5 min-w-0">
@@ -714,49 +701,15 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
                     </form>
                   ) : (
                     <form onSubmit={handlePerformReset} className="space-y-3.5">
-                      {forgotDelivery === "email_sent" ? (
-                        <div className="rounded-2xl p-3.5 bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
-                          <div className="font-bold flex items-center gap-1.5">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                            <span>Code Sent to Your Email</span>
-                          </div>
-                          <p className="text-[11px] text-emerald-800 mb-0 leading-relaxed">
-                            A 6-digit verification code was emailed to <strong>{forgotEmail}</strong>. Please check your inbox (and spam folder).
-                          </p>
+                      <div className="rounded-2xl p-3.5 bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+                        <div className="font-bold flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span>Code Sent to Your Email</span>
                         </div>
-                      ) : (
-                        <div className="rounded-2xl p-3.5 bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 space-y-2">
-                          <div className="font-bold flex items-center justify-between">
-                            <span className="flex items-center gap-1.5">
-                              <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
-                              <span>Instant Security Verification</span>
-                            </span>
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
-                              VERIFIED
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-indigo-900 mb-0 leading-relaxed">
-                            Account verified for <strong>{forgotAccountName || forgotEmail}</strong>. Your 6-digit one-time code:
-                          </p>
-                          <div className="flex items-center justify-between bg-white rounded-xl p-2 border border-indigo-300">
-                            <span className="font-mono text-base font-extrabold tracking-widest text-[#1d1d1f] px-2">
-                              {forgotGeneratedCode}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (forgotGeneratedCode) {
-                                  setForgotCode(forgotGeneratedCode);
-                                  notify("Verification code applied!", "info");
-                                }
-                              }}
-                              className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
-                            >
-                              1-Click Use Code
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                        <p className="text-[11px] text-emerald-800 mb-0 leading-relaxed">
+                          A 6-digit verification code was emailed to <strong>{forgotEmail}</strong>. Please check your inbox (and spam folder).
+                        </p>
+                      </div>
 
                       <div>
                         <label className="block text-xs font-semibold text-[#1d1d1f] mb-1">
@@ -1142,6 +1095,8 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
           </div>
         </motion.div>
       </main>
+
+      <JobPortalsMarquee />
 
       <SeoLandingSections />
     </div>

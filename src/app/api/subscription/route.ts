@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 import {
   getUserSubscription,
+  isEligibleForStudentPassoutTrack,
   isValidCandidateTrack,
   listUserInvoices,
   setUserCandidateTrack,
@@ -62,6 +63,16 @@ export async function PATCH(request: Request) {
     return NextResponse.json(
       { error: "Invalid candidateTrack. Expected 'student_passout' or 'working_professional'." },
       { status: 400 }
+    );
+  }
+
+  if (rawTrack === "student_passout" && !isEligibleForStudentPassoutTrack(user.id)) {
+    return NextResponse.json(
+      {
+        error:
+          "Campus Student Mode (₹0 Full Access) requires a verified .edu / campus email or an Admin Cohort Grant.",
+      },
+      { status: 403 }
     );
   }
 

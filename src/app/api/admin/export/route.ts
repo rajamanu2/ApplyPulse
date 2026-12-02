@@ -4,29 +4,40 @@ import { getDb } from "@/lib/db";
 import { inferJobCategory } from "@/lib/rn-centers";
 
 function csvEscape(val: unknown): string {
-  const s = String(val ?? "").replace(/"/g, '""');
-  return `"${s}"`;
+  let s = String(val ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  return `"${s.replace(/"/g, '""')}"`;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   const user = await getCurrentUser();
   if (!user || user.role !== "admin") {
     return NextResponse.json({ error: "Admin access required" }, { status: 403 });
   }
 
+  const { searchParams } = new URL(request.url);
+  const centerFilter = (searchParams.get("center") || "all").trim();
+
   const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT u.full_name, u.email, u.center, u.college_branch, u.graduation_year,
+  const baseQuery = `SELECT u.full_name, u.email, u.center, u.college_branch, u.graduation_year,
               a.company, a.role_title, a.job_category, a.channel, a.match_score, a.status,
               a.hr_replied, a.reply_summary, a.reply_received_at,
               a.interview_round, a.interview_date, a.interview_mode,
               a.placed_ctc, a.placed_at, a.recipient_email, a.applied_at
        FROM applications a
-       JOIN users u ON u.id = a.student_id
-       ORDER BY a.id DESC`
-    )
-    .all();
+       JOIN users u ON u.id = a.student_id`;
+  const rows =
+    centerFilter === "all"
+      ? db.prepare(`${baseQuery} ORDER BY a.id DESC`).all()
+      : db
+          .prepare(
+            `${baseQuery}
+             WHERE LOWER(TRIM(COALESCE(NULLIF(u.center, ''), 'Remote / Global'))) = LOWER(TRIM(?))
+             ORDER BY a.id DESC`
+          )
+          .all(centerFilter);
 
   const header = [
     "Student Name",
@@ -58,7 +69,7 @@ export async function GET() {
       [
         r.full_name,
         r.email,
-        r.center || "Paderu",
+        r.center || "Remote / Global",
         r.college_branch,
         r.graduation_year,
         r.company,

@@ -259,6 +259,48 @@ export function getUserCandidateTrack(userId: number): CandidateTrack {
   return "student_passout";
 }
 
+export function isEligibleForStudentPassoutTrack(userId: number): boolean {
+  const db = getDb();
+  const userRow = db
+    .prepare("SELECT email, role FROM users WHERE id = ? LIMIT 1")
+    .get(userId) as { email?: string; role?: string } | undefined;
+
+  if (!userRow) return false;
+  if (userRow.role === "admin") return true;
+
+  const email = String(userRow.email || "").trim().toLowerCase();
+  if (
+    email.endsWith(".edu") ||
+    email.endsWith(".edu.in") ||
+    email.endsWith(".ac.in") ||
+    email.endsWith("@apc.edu")
+  ) {
+    return true;
+  }
+
+  // Allow users who already hold an admin-granted or existing active student_full_access subscription
+  try {
+    const subRow = db
+      .prepare(
+        "SELECT plan_id, status, payment_method FROM subscriptions WHERE user_id = ? LIMIT 1"
+      )
+      .get(userId) as
+      | { plan_id?: string; status?: string; payment_method?: string }
+      | undefined;
+    if (
+      subRow?.status === "active" &&
+      (subRow.plan_id === "student_full_access" ||
+        String(subRow.payment_method || "").toLowerCase().includes("admin"))
+    ) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+
+  return false;
+}
+
 export function setUserCandidateTrack(
   userId: number,
   candidateTrack: CandidateTrack
@@ -932,6 +974,8 @@ export function activateSubscription(
   let discountInr = 0;
   let promoApplied = "";
 
+  const freePromoCode = (process.env.PROMO_FREE_CODE || "").trim().toUpperCase();
+
   if (planId === "student_full_access") {
     discountInr = 0;
     amountPaidInr = 0;
@@ -940,10 +984,10 @@ export function activateSubscription(
     discountInr = plan.priceInr;
     amountPaidInr = 0;
     promoApplied = rawPromo || "ADMIN_GRANT";
-  } else if (rawPromo === "APC350") {
+  } else if (freePromoCode && rawPromo === freePromoCode) {
     discountInr = plan.priceInr;
     amountPaidInr = 0;
-    promoApplied = "APC350";
+    promoApplied = freePromoCode;
   } else if (rawPromo === "LAUNCH20") {
     discountInr = Math.round(plan.priceInr * 0.2);
     amountPaidInr = Math.max(0, plan.priceInr - discountInr);
@@ -956,7 +1000,7 @@ export function activateSubscription(
     formattedPaymentMethod = "Campus Student Full Access";
   } else if (paymentMeta.grantedByAdmin) {
     formattedPaymentMethod = "Admin Cohort Grant";
-  } else if (promoApplied === "APC350" && amountPaidInr === 0 && !rawMethod) {
+  } else if (freePromoCode && promoApplied === freePromoCode && amountPaidInr === 0 && !rawMethod) {
     formattedPaymentMethod = "Campus Scholarship";
   } else if (rawMethod === "upi") {
     formattedPaymentMethod = paymentMeta.upiId?.trim()

@@ -6,8 +6,14 @@ import { ensureLinkedInProfileSync, type LinkedInProfileRecord } from "./linkedi
 import { extractRelevantTechForTarget } from "./cover-letter-engine";
 import { publishRealtimeEvent, type RealtimeEventType } from "./realtime-bus";
 
-const SESSION_TOKEN_SECRET =
-  process.env.AUTH_SECRET || "apc-student-job-portal-dev-secret-change-me";
+function getSessionTokenSecret(): string {
+  const secret = process.env.AUTH_SECRET?.trim();
+  if (secret) return secret;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("AUTH_SECRET environment variable must be configured in production");
+  }
+  return "apc-student-job-portal-dev-secret-change-me";
+}
 
 export type CandidateTrack = "student_passout" | "working_professional";
 
@@ -3169,7 +3175,7 @@ function parseSessionRow(row: Record<string, unknown>): InterviewSessionPayload 
 
 function signSessionPayload(compressedPayload: string): string {
   return crypto
-    .createHmac("sha256", SESSION_TOKEN_SECRET)
+    .createHmac("sha256", getSessionTokenSecret())
     .update(compressedPayload)
     .digest("base64url");
 }
@@ -4114,7 +4120,7 @@ export function skipInterviewQuestion(userId: number, sessionId: number) {
     {
       questionId: currentQ.id,
       questionIndex: session.currentQuestionIdx,
-      questionNumber: session.currentQuestionIdx + 1,
+      questionNumber: currentQ.questionNumber || session.currentQuestionIdx + 1,
       category: currentQ.category,
       prompt: currentQ.prompt,
       isFollowUp: currentQ.isFollowUp,

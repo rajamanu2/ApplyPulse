@@ -18,7 +18,7 @@ import {
 
 export function SeoLandingSections() {
   return (
-    <div className="w-full bg-white border-t border-black/5">
+    <div id="top" className="w-full bg-white border-t border-black/5">
       {/* Free ATS Checker SEO Magnet Banner */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 pt-14 pb-8">
         <div className="rounded-[28px] bg-gradient-to-r from-[#eef2ff] via-[#f5f3ff] to-[#ecfdf5] border border-black/5 p-7 sm:p-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">

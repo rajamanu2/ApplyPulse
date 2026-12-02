@@ -519,6 +519,8 @@ export function StudentPortal({
   const [regeneratingPreview, setRegeneratingPreview] = useState(false);
   const [upgradingAllCovers, setUpgradingAllCovers] = useState(false);
   const [syncingJobs, setSyncingJobs] = useState(false);
+  const [loadDataError, setLoadDataError] = useState<string | null>(null);
+  const [hrVisibleCount, setHrVisibleCount] = useState(40);
   const [uploadingResume, setUploadingResume] = useState(false);
   const [uploadingExcel, setUploadingExcel] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
@@ -1057,8 +1059,10 @@ export function StudentPortal({
       }));
     };
 
+    setLoadDataError(null);
+
     // 1. Primary Fast-Path: Single Warm-Container Request (/api/student/bootstrap)
-    let bootRes = await fetch("/api/student/bootstrap", { cache: "no-store" }).catch(() => null);
+    const bootRes = await fetch("/api/student/bootstrap", { cache: "no-store" }).catch(() => null);
     if (bootRes && bootRes.ok) {
       try {
         let boot = await bootRes.json();
@@ -1161,6 +1165,9 @@ export function StudentPortal({
       } catch {
         // Ignore transient profile parse errors
       }
+    }
+    if ((!jRes || !jRes.ok) && (!aRes || !aRes.ok)) {
+      setLoadDataError("Unable to load portal data. Please check your connection and retry.");
     }
     setLastLiveSyncAt(new Date().toISOString());
   }, [checkAndRestoreVault, onRefreshSession]);
@@ -1662,6 +1669,10 @@ export function StudentPortal({
         setGmailSyncError(data.error || "Could not scan Gmail replies");
         notify(data.error || "Could not scan Gmail replies", "error");
       }
+    } catch {
+      const msg = "Network error while scanning Gmail replies.";
+      setGmailSyncError(msg);
+      notify(msg, "error");
     } finally {
       setSyncingReplies(false);
     }
@@ -1720,6 +1731,10 @@ export function StudentPortal({
         if (data.hint) setGmailSyncHint(data.hint);
         notify(errMsg, "error");
       }
+    } catch {
+      const errMsg = "Network error while connecting live Gmail.";
+      setGmailSyncError(errMsg);
+      notify(errMsg, "error");
     } finally {
       setConnectingLiveGmail(false);
     }
@@ -1834,7 +1849,11 @@ export function StudentPortal({
         void backupVaultToBrowser();
         return true;
       }
-      notify("Failed to save settings", "error");
+      const errData = await res.json().catch(() => ({}));
+      notify(errData.error || "Failed to save settings", "error");
+      return false;
+    } catch {
+      notify("Network error while saving settings", "error");
       return false;
     } finally {
       setSavingProfile(false);
@@ -1956,7 +1975,7 @@ export function StudentPortal({
           pastedText: customText?.trim() || undefined,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.linkedinProfile) {
         const li: LinkedInProfileView = data.linkedinProfile;
         notify(
@@ -1975,6 +1994,8 @@ export function StudentPortal({
       } else {
         notify(data.error || "Could not sync LinkedIn profile", "error");
       }
+    } catch {
+      notify("Network error syncing LinkedIn profile", "error");
     } finally {
       setSyncingLinkedIn(false);
     }
@@ -1994,7 +2015,7 @@ export function StudentPortal({
         method: "POST",
         body: fd,
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.linkedinProfile) {
         const li: LinkedInProfileView = data.linkedinProfile;
         notify(
@@ -2010,6 +2031,8 @@ export function StudentPortal({
       } else {
         notify(data.error || "LinkedIn PDF import failed", "error");
       }
+    } catch {
+      notify("Network error importing LinkedIn PDF", "error");
     } finally {
       setSyncingLinkedIn(false);
       e.target.value = "";
@@ -2024,7 +2047,7 @@ export function StudentPortal({
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/student/resume", { method: "POST", body: fd });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setActiveJobId(null);
         setAtsTargetJobId(null);
@@ -2052,6 +2075,8 @@ export function StudentPortal({
       } else {
         notify(data.error || "Resume upload failed", "error");
       }
+    } catch {
+      notify("Network error uploading resume", "error");
     } finally {
       setUploadingResume(false);
       e.target.value = "";
@@ -2071,7 +2096,7 @@ export function StudentPortal({
         true
       );
       const res = await fetch("/api/student/smtp-test", { method: "POST" });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(`Test email sent! ${data.info}`, "success");
         setFormState((s) => ({ ...s, smtp_pass: "" }));
@@ -2079,6 +2104,8 @@ export function StudentPortal({
       } else {
         notify(data.error || "SMTP test failed", "error");
       }
+    } catch {
+      notify("Network error testing SMTP connection", "error");
     } finally {
       setTestingSmtp(false);
     }
@@ -2700,7 +2727,7 @@ export function StudentPortal({
     setSyncingJobs(true);
     try {
       const res = await fetch("/api/jobs/sync", { method: "POST" });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         const activeSources = Object.entries(data.sources || {})
           .filter(([, count]) => Number(count) > 0)
@@ -2714,7 +2741,11 @@ export function StudentPortal({
           "success"
         );
         await loadData();
+      } else {
+        notify(data.error || "Failed to sync jobs", "error");
       }
+    } catch {
+      notify("Network error while syncing jobs", "error");
     } finally {
       setSyncingJobs(false);
     }
@@ -2728,13 +2759,15 @@ export function StudentPortal({
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/hr-contacts/import", { method: "POST", body: fd });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(`Imported ${data.imported} HR contact(s) from ${data.filename}`, "success");
         await loadData();
       } else {
         notify(data.error || "Excel import failed", "error");
       }
+    } catch {
+      notify("Network error importing HR contacts", "error");
     } finally {
       setUploadingExcel(false);
       e.target.value = "";
@@ -3335,7 +3368,7 @@ export function StudentPortal({
           tone,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.draft) {
         setAiReplyDraft({
           forMessageId: msg.id,
@@ -3350,6 +3383,8 @@ export function StudentPortal({
       } else {
         notify(data.error || "Could not generate AI reply draft", "error");
       }
+    } catch {
+      notify("Network error generating AI reply draft", "error");
     } finally {
       setDraftingAiReply(false);
     }
@@ -3402,7 +3437,7 @@ export function StudentPortal({
           messageId: msg.id,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.icsContent) {
         const blob = new Blob([data.icsContent], { type: "text/calendar;charset=utf-8" });
         const url = URL.createObjectURL(blob);
@@ -3419,6 +3454,8 @@ export function StudentPortal({
       } else {
         notify(data.error || "Could not generate .ics calendar file", "error");
       }
+    } catch {
+      notify("Network error generating .ics calendar file", "error");
     } finally {
       setDownloadingIcs(false);
     }
@@ -3696,7 +3733,7 @@ export function StudentPortal({
   async function finishOnboarding() {
     const parsedRoles = parseCommaList(targetRolesDraft);
     const parsedLocations = parseCommaList(preferredLocationsDraft);
-    await saveProfilePatch(
+    const ok = await saveProfilePatch(
       {
         ...formState,
         target_roles: parsedRoles.length > 0 ? parsedRoles : formState.target_roles,
@@ -3709,12 +3746,37 @@ export function StudentPortal({
       true,
       true
     );
+    if (!ok) return;
     setShowOnboarding(false);
     notify("Setup complete! Your student profile is live.", "success");
-    if (hasUploadedResume && emailReady) {
-      await handleRunAutopilot();
+
+    // Re-check fresh session/profile state so newly saved resume or SMTP isn't missed by stale closure
+    try {
+      const meRes = await fetch("/api/auth/me", { cache: "no-store" });
+      if (meRes.ok) {
+        const meData = await meRes.json().catch(() => null);
+        const freshProf = meData?.profile as StudentProfile | undefined;
+        const freshHasResume = Boolean(
+          freshProf?.resume_filename || freshProf?.resume_path || (freshProf?.resume_text && freshProf.resume_text.trim().length >= 50)
+        );
+        const freshEmailReady = Boolean(
+          (freshProf?.smtp_verified && freshProf?.smtp_user && freshProf?.has_smtp_pass) ||
+            freshProf?.google_gmail_connected ||
+            meData?.globalSmtpConfigured
+        );
+        if (freshHasResume && freshEmailReady) {
+          await handleRunAutopilot();
+        }
+      }
+    } catch {
+      // ignore non-fatal post-onboarding check
     }
   }
+
+  const resumeSkillsKey = `${personaForm.candidate_track}|${profile.resume_filename || ""}|${profile.skills.join(",")}|${profile.target_roles.join(",")}`;
+  useEffect(() => {
+    setActiveJobId(null);
+  }, [resumeSkillsKey]);
 
   // ONBOARDING WIZARD (Apple / Stripe Editorial Style)
   if (showOnboarding) {
@@ -4089,11 +4151,6 @@ export function StudentPortal({
     jobCategoryTab === "all"
       ? null
       : new Set(JOB_PLATFORMS.filter((p) => p.category === jobCategoryTab).map((p) => p.id));
-
-  const resumeSkillsKey = `${personaForm.candidate_track}|${profile.resume_filename || ""}|${profile.skills.join(",")}|${profile.target_roles.join(",")}`;
-  useEffect(() => {
-    setActiveJobId(null);
-  }, [resumeSkillsKey]);
 
   const skillMatchedJobsCount = jobs.filter(
     (j) => j.match_score >= 65 || (j.matched_skills && j.matched_skills.length > 0)
@@ -4568,8 +4625,12 @@ export function StudentPortal({
 
       {/* 2. BODY: FIXED LEFT VERTICAL SIDEBAR + INDEPENDENTLY SCROLLABLE MAIN WORKSPACE */}
       <div className="flex-1 min-h-0 min-w-0 w-full max-w-full px-4 lg:px-8 py-4 lg:overflow-hidden overflow-x-hidden flex flex-col lg:flex-row gap-5">
-        {/* Left Vertical Editorial Sidebar (Fixed in place on desktop) */}
-        <aside className="w-full lg:w-64 shrink-0 flex flex-col gap-2.5 lg:h-full lg:overflow-y-auto no-scrollbar">
+        {/* Left Vertical Editorial Sidebar (Fixed in place on desktop, collapsible via menu button on mobile) */}
+        <aside
+          className={`w-full lg:w-64 shrink-0 ${
+            navOpen ? "flex" : "hidden lg:flex"
+          } flex-col gap-2.5 lg:h-full lg:overflow-y-auto no-scrollbar`}
+        >
           {/* Synced LinkedIn Identity Card (Visible on every tab!) */}
           <div className="bento-card rounded-3xl p-3 space-y-1.5">
             <div className="flex items-start justify-between gap-2">
@@ -4645,7 +4706,10 @@ export function StudentPortal({
               return (
                 <button
                   key={item.key}
-                  onClick={() => setActiveTab(item.key)}
+                  onClick={() => {
+                    setActiveTab(item.key);
+                    setNavOpen(false);
+                  }}
                   className={`w-full flex items-center justify-between px-3 py-1.5 rounded-2xl text-xs font-semibold transition cursor-pointer ${
                     active
                       ? "bg-[#1d1d1f] text-white shadow-sm"
@@ -4870,6 +4934,23 @@ export function StudentPortal({
             </div>
           )}
 
+          {/* Inline Data Load Error Banner */}
+          {loadDataError && (
+            <div className="bento-card rounded-2xl p-4 border border-rose-200 bg-rose-50/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-xs text-rose-950">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{loadDataError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadData(false)}
+                className="px-4 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-xs font-semibold text-white cursor-pointer shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* Setup Alert Banner if missing Resume or Gmail */}
           {(!hasUploadedResume || !emailReady) && activeTab !== "settings" && (
             <div className="bento-card rounded-2xl p-4 border-amber-200 bg-amber-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -5049,7 +5130,7 @@ export function StudentPortal({
                 <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-5">
                   <div className="flex items-start sm:items-center gap-4 min-w-0">
                     <div className="shrink-0">
-                      <MatchRing score={atsOverview?.overallScore ?? 78} size={66} />
+                      <MatchRing score={atsOverview?.overallScore ?? 0} size={66} />
                     </div>
                     <div className="min-w-0 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
@@ -5106,14 +5187,13 @@ export function StudentPortal({
                       <Sparkles className="w-3.5 h-3.5" />
                       Scan Resume vs JD
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("ats")}
-                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white cursor-pointer"
+                    <a
+                      href={`/api/student/resume/${user.id}`}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white text-decoration-none cursor-pointer"
                     >
-                      <FileText className="w-3.5 h-3.5" />
-                      Build Clean ATS PDF
-                    </button>
+                      <Download className="w-3.5 h-3.5" />
+                      Download Clean ATS PDF
+                    </a>
                     <button
                       type="button"
                       onClick={() => setActiveTab("interview")}
@@ -5201,7 +5281,7 @@ export function StudentPortal({
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-[#6e6e73]">
                       <span>🏆 {hackathons.length > 0 ? `${hackathons.length} Live Global Hackathons` : "Live Global Hackathons"}</span>
                       <span>·</span>
-                      <span>💰 $10M+ Global Prize Pools</span>
+                      <span>💰 Live Global Prize Pools</span>
                       <span>·</span>
                       <span>🌐 Online, Hybrid &amp; In-Person</span>
                     </div>
@@ -5452,15 +5532,23 @@ export function StudentPortal({
 
                     {/* Middle Content 1: Badges & Profile status */}
                     <div className="flex flex-wrap gap-1.5">
-                      <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">
-                        Naukri FastForward
-                      </span>
-                      <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
-                        Active Job Seeker
-                      </span>
-                      <span className="px-2.5 py-1 rounded-full bg-sky-50 text-sky-800 text-[10px] font-bold">
-                        Direct Recruiter Visibility
-                      </span>
+                      {profile.naukri_url ? (
+                        <>
+                          <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">
+                            Naukri FastForward
+                          </span>
+                          <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
+                            Active Job Seeker
+                          </span>
+                          <span className="px-2.5 py-1 rounded-full bg-sky-50 text-sky-800 text-[10px] font-bold">
+                            Direct Recruiter Visibility
+                          </span>
+                        </>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-full bg-[#f5f5f7] text-[#52525b] text-[10px] font-semibold">
+                          Link Naukri URL below to activate recruiter visibility
+                        </span>
+                      )}
                       {liProfile?.trailheadOrPortfolioUrl ? (
                         <a
                           href={normalizeExternalUrl(liProfile.trailheadOrPortfolioUrl)}
@@ -7770,8 +7858,8 @@ export function StudentPortal({
                   >
                     <Zap className="w-4 h-4" />
                     {runningAutopilot
-                      ? "Applying All..."
-                      : `⚡ Auto-Apply All ${contacts.length} HR Contacts`}
+                      ? "Sending Batch..."
+                      : `⚡ Auto-Apply Next ${Math.min(25, unappliedHrCount || contacts.length)} HR Contacts (25/batch)`}
                   </button>
                   <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full btn-editorial text-xs font-semibold cursor-pointer mb-0">
                     <FileSpreadsheet className="w-4 h-4" />
@@ -7798,7 +7886,11 @@ export function StudentPortal({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0 max-w-full">
-                {filteredContacts.slice(0, 40).map((c) => (
+                {filteredContacts.slice(0, hrVisibleCount).map((c) => {
+                  const isAlreadySent = Boolean(
+                    c.application_status && VERIFIED_SUBMITTED_STATUSES.has(c.application_status)
+                  );
+                  return (
                   <div
                     key={c.id}
                     className="min-w-0 max-w-full bento-card bento-card-hover rounded-3xl p-5 flex flex-col justify-between gap-3"
@@ -7821,7 +7913,9 @@ export function StudentPortal({
                             >
                               {c.application_status === "external_opened"
                                 ? "Opened · Pending"
-                                : c.application_status}
+                                : isAlreadySent
+                                  ? `✓ ${c.application_status}`
+                                  : c.application_status}
                             </span>
                           )}
                         </div>
@@ -7852,15 +7946,32 @@ export function StudentPortal({
                       )}
                       <button
                         onClick={() => openHrModal(c)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full btn-indigo text-xs font-semibold cursor-pointer"
+                        className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold cursor-pointer ${
+                          isAlreadySent
+                            ? "bg-[#f5f5f7] hover:bg-black/10 text-[#1d1d1f]"
+                            : "btn-indigo"
+                        }`}
                       >
                         <Send className="w-3.5 h-3.5" />
-                        Compose &amp; Send
+                        {isAlreadySent ? "Resend Email" : "Compose & Send"}
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
+
+              {filteredContacts.length > hrVisibleCount && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setHrVisibleCount((c) => c + 40)}
+                    className="px-5 py-2.5 rounded-full bg-white border border-black/15 hover:bg-[#f5f5f7] text-xs font-bold text-[#1d1d1f] cursor-pointer"
+                  >
+                    Show More ({filteredContacts.length - hrVisibleCount} remaining)
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -9482,9 +9593,9 @@ export function StudentPortal({
                     <h3 className="text-sm font-bold text-[#1d1d1f]">
                       Real Email Sender (Gmail / SMTP)
                     </h3>
-                    {profile.smtp_verified ? (
+                    {profile.smtp_verified || profile.google_gmail_connected ? (
                       <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">
-                        Verified
+                        {profile.google_gmail_connected ? "Google OAuth Connected" : "Verified"}
                       </span>
                     ) : profile.smtp_user && profile.has_smtp_pass ? (
                       <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-full">
@@ -9492,6 +9603,29 @@ export function StudentPortal({
                       </span>
                     ) : null}
                   </div>
+
+                  {googleOAuthStatus?.configured && (
+                    <div className="rounded-2xl bg-indigo-50/70 border border-indigo-200/70 p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs text-indigo-950">
+                        <span className="font-bold">1-Click Google Gmail Connect</span>
+                        <div className="text-[11px] text-indigo-800/90">
+                          {profile.google_gmail_connected
+                            ? `Connected as ${profile.google_email || profile.smtp_user || user.email}`
+                            : "Authorize Gmail OAuth to send HR emails & sync replies without an App Password."}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          window.location.href = "/api/auth/google?intent=connect_gmail";
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#fafafa] border border-black/15 text-xs font-bold text-[#1d1d1f] cursor-pointer shadow-2xs shrink-0"
+                      >
+                        <GoogleIcon className="w-3.5 h-3.5 shrink-0" />
+                        {profile.google_gmail_connected ? "Reconnect Google" : "Connect with Google"}
+                      </button>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-3 gap-3">
                     <div className="col-span-2">

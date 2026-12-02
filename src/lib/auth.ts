@@ -9,7 +9,16 @@ import {
 
 const COOKIE_NAME = "apc_portal_session";
 const ACCOUNT_VAULT_COOKIE = "apc_account_vault";
-const SECRET = process.env.AUTH_SECRET || "apc-student-job-portal-dev-secret-change-me";
+const DEV_FALLBACK_SECRET = "apc-student-job-portal-dev-secret-change-me";
+
+function getAuthSecret(): string {
+  const secret = (process.env.AUTH_SECRET || "").trim();
+  if (secret) return secret;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("AUTH_SECRET environment variable must be set in production");
+  }
+  return DEV_FALLBACK_SECRET;
+}
 
 export interface SessionUser {
   id: number;
@@ -60,7 +69,7 @@ interface SessionTokenClaims {
 }
 
 function sign(payload: string): string {
-  return crypto.createHmac("sha256", SECRET).update(payload).digest("base64url");
+  return crypto.createHmac("sha256", getAuthSecret()).update(payload).digest("base64url");
 }
 
 function encodeSignedJson(data: unknown): string {

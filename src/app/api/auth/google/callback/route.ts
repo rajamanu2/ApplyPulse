@@ -116,6 +116,9 @@ export async function GET(request: Request) {
     const track = decodedCookieState.track === "working_professional" ? "working_professional" : "student_passout";
 
     if (existingUser) {
+      if (userinfo.email_verified !== true) {
+        return NextResponse.redirect(new URL("/?google_error=email_not_verified", request.url));
+      }
       userId = Number(existingUser.id);
       userRole = String(existingUser.role || "student");
 

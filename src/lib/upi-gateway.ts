@@ -51,11 +51,14 @@ export function getUpiMerchantConfig(): {
 }
 
 export function getUpiWebhookSecret(): string {
-  return (
+  const configured = (
     process.env.UPI_WEBHOOK_SECRET ||
     process.env.AUTH_SECRET ||
-    "applypulse-upi-live-secret"
+    ""
   ).trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === "production") return "";
+  return "applypulse-upi-live-secret";
 }
 
 export function ensureUpiGatewayTables(db: DatabaseSync): void {
@@ -165,12 +168,13 @@ export function calculatePlanPricing(
     };
   }
 
-  if (cleanPromo === "APC350") {
+  const freePromoCode = (process.env.PROMO_FREE_CODE || "").trim().toUpperCase();
+  if (freePromoCode && cleanPromo === freePromoCode) {
     return {
       baseAmountInr,
       discountInr: baseAmountInr,
       amountInr: 0,
-      promoApplied: "APC350",
+      promoApplied: freePromoCode,
     };
   }
 
@@ -470,6 +474,32 @@ export function verifyUpiPaymentOrder(params: {
   const promoCode = String(row.promo_code || "").trim();
   const merchantVpa = String(row.merchant_vpa || getUpiMerchantConfig().vpa);
   const verifiedBy = params.verifiedBy || "manual_utr";
+
+  // Manual UTR verification must match a real bank credit alert (UTR + amount)
+  if (amountInr > 0 && verifiedBy === "manual_utr") {
+    const expectedAmount = Number(row.exact_amount_inr || amountInr);
+    const matchingAlert = db
+      .prepare(
+        `SELECT id
+         FROM upi_bank_alerts
+         WHERE utr_number = ?
+           AND ABS(amount_inr - ?) < 0.01
+           AND (matched_order_id = '' OR matched_order_id = ?)
+         ORDER BY id DESC
+         LIMIT 1`
+      )
+      .get(cleanUtr, expectedAmount, orderId) as { id?: number } | undefined;
+
+    if (!matchingAlert?.id) {
+      throw new Error(
+        `Payment not yet confirmed by bank alert for UTR ${cleanUtr} (₹${expectedAmount.toFixed(2)}). Please wait a few seconds for automatic bank confirmation.`
+      );
+    }
+
+    db.prepare(
+      "UPDATE upi_bank_alerts SET matched_order_id = ? WHERE id = ?"
+    ).run(orderId, matchingAlert.id);
+  }
 
   const activation = activateSubscription(params.userId, planId, {
     paymentMethod: "upi",

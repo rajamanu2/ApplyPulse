@@ -30,11 +30,20 @@ export async function POST(request: Request) {
     );
   }
 
+  const orderId = String(body.orderId || "").trim();
+  const utrNumber = String(body.utrNumber || "").trim();
+  if (!orderId || !utrNumber) {
+    return NextResponse.json(
+      { ok: false, error: "orderId and 12-digit utrNumber are required." },
+      { status: 400 }
+    );
+  }
+
   try {
     const verified = verifyUpiPaymentOrder({
       userId: user.id,
-      orderId: String(body.orderId || ""),
-      utrNumber: String(body.utrNumber || ""),
+      orderId,
+      utrNumber,
       payerUpiId: body.payerUpiId ? String(body.payerUpiId) : undefined,
     });
 

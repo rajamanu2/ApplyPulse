@@ -453,37 +453,7 @@ export async function POST(request: Request) {
         );
       }
 
-      // 3. Restore subscriptions
-      if (payload.subscriptionDelta) {
-        const s = payload.subscriptionDelta;
-        db.prepare(
-          `INSERT INTO subscriptions
-            (user_id, plan_id, status, price_inr, job_apply_limit, hr_outreach_limit, started_at, expires_at, auto_renew, payment_method, last_transaction_ref, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, datetime('now'))
-           ON CONFLICT(user_id) DO UPDATE SET
-             plan_id = excluded.plan_id,
-             status = excluded.status,
-             price_inr = excluded.price_inr,
-             job_apply_limit = excluded.job_apply_limit,
-             hr_outreach_limit = excluded.hr_outreach_limit,
-             started_at = CASE WHEN excluded.started_at != '' THEN excluded.started_at ELSE subscriptions.started_at END,
-             expires_at = CASE WHEN excluded.expires_at != '' THEN excluded.expires_at ELSE subscriptions.expires_at END,
-             payment_method = excluded.payment_method,
-             last_transaction_ref = excluded.last_transaction_ref,
-             updated_at = datetime('now')`
-        ).run(
-          user.id,
-          s.plan_id,
-          s.status,
-          s.price_inr,
-          s.job_apply_limit,
-          s.hr_outreach_limit,
-          s.started_at || new Date().toISOString(),
-          s.expires_at || new Date(Date.now() + 30 * 86400_000).toISOString(),
-          s.payment_method,
-          s.last_transaction_ref
-        );
-      }
+      // 3. Billing/subscriptions are server-authoritative and must never be overwritten by client vaultToken.
 
       // 4. Restore interview stages
       if (Array.isArray(payload.interviewProgress)) {

@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowRight, CheckCircle2, Sparkles } from "lucide-react";
-import { COMPETITOR_SEO_PAGES } from "@/lib/seo-config";
+import { COMPETITOR_SEO_PAGES, getSiteUrl } from "@/lib/seo-config";
 import { PublicSeoFooter, PublicSeoHeader } from "@/components/PublicSeoNav";
 
 export function generateStaticParams() {
@@ -41,8 +41,25 @@ export default async function CompetitorComparisonPage({
   const page = COMPETITOR_SEO_PAGES.find((c) => c.slug === competitor);
   if (!page) notFound();
 
+  const siteUrl = getSiteUrl();
+  const comparisonJsonLd = {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    name: page.metaTitle,
+    description: page.metaDescription,
+    url: `${siteUrl}/vs/${page.slug}`,
+    about: [
+      { "@type": "SoftwareApplication", name: "ApplyPulse", applicationCategory: "BusinessApplication" },
+      { "@type": "SoftwareApplication", name: page.competitorName, applicationCategory: "BusinessApplication" },
+    ],
+  };
+
   return (
     <div className="min-h-screen bg-[#f5f5f7] flex flex-col">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(comparisonJsonLd) }}
+      />
       <PublicSeoHeader />
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-10 py-10 space-y-12">

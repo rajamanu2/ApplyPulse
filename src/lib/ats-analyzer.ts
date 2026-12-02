@@ -1470,13 +1470,17 @@ interface ParsedResumeSnapshot {
   candidateTrack: "student_passout" | "working_professional";
 }
 
-function parseResumeSnapshot(rawResumeText: string): ParsedResumeSnapshot {
+function parseResumeSnapshot(
+  rawResumeText: string,
+  extraProfileSkills: string[] = []
+): ParsedResumeSnapshot {
   const resumeText = (rawResumeText || "").replace(/\r\n/g, "\n").trim();
   const wordCount = resumeText ? resumeText.split(/\s+/).filter(Boolean).length : 0;
   const structured = extractStructuredFieldsFromResume(resumeText);
   const extractedSkills = normalizeAndDedupeSkills([
     ...extractSkillsFromText(resumeText),
     ...extractCanonicalKeywordsFromText(resumeText),
+    ...extraProfileSkills,
   ]);
   const inferredRoles = inferRolesFromSkills(
     extractedSkills,
@@ -2275,7 +2279,10 @@ export function analyzeAtsForStudent(
   // own text, extracted skills, education, experience, and impact metrics so the exact
   // same resume ALWAYS receives the exact same ATS score across any user profile.
   if (hasValidResumeText) {
-    const snapshot = parseResumeSnapshot(effectiveResumeText);
+    const profileSkills = Array.from(
+      new Set([...(profile.skills || []), ...(profile.linkedin_profile.topSkills || [])])
+    ).filter(Boolean);
+    const snapshot = parseResumeSnapshot(effectiveResumeText, profileSkills);
 
     let targetRole = "";
     let targetCompany = "";

@@ -1,5 +1,6 @@
+import fs from "node:fs";
 import { NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { DATA_DIR, getDb } from "@/lib/db";
 import { getRealtimeStats } from "@/lib/realtime-bus";
 import { getSchedulerTelemetry } from "@/lib/cron";
 
@@ -38,10 +39,20 @@ export async function GET() {
       activeSubscriptions = 0;
     }
 
+    let diskWritable = false;
+    try {
+      fs.accessSync(DATA_DIR, fs.constants.W_OK);
+      diskWritable = true;
+    } catch {
+      diskWritable = false;
+    }
+
     return NextResponse.json({
       status: "ok",
       mode: "realtime-wal",
       timestamp: new Date().toISOString(),
+      authSecretConfigured: Boolean((process.env.AUTH_SECRET || "").trim()),
+      diskWritable,
       users,
       totalJobs,
       totalApplications,

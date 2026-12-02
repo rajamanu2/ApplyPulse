@@ -59,13 +59,13 @@ body {
 .brand-mark {
   width: 32px;
   height: 32px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
-  color: #ffffff;
+  border-radius: 8px;
+  background: transparent;
+  border: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 6px 14px -4px rgba(79, 70, 229, 0.45);
+  box-shadow: none;
   flex-shrink: 0;
 }
 

@@ -713,6 +713,8 @@ export function SubscriptionTab({
   const [cardCvv, setCardCvv] = useState("•••");
   const [selectedBank, setSelectedBank] = useState("HDFC Bank");
   const [promoInput, setPromoInput] = useState("");
+  const [promoWaivedFree, setPromoWaivedFree] = useState(false);
+  const [razorpayConfigured, setRazorpayConfigured] = useState(false);
   const [appliedPromo, setAppliedPromo] = useState<string>("");
   const [submittingCheckout, setSubmittingCheckout] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
@@ -769,6 +771,7 @@ export function SubscriptionTab({
             )
           );
         }
+        setRazorpayConfigured(Boolean(data?.paymentGateways?.razorpayConfigured));
       } catch (err) {
         setErrorMsg(
           err instanceof Error
@@ -832,12 +835,12 @@ export function SubscriptionTab({
     }
     const baseInr = checkoutTier.priceInr;
     const code = appliedPromo.trim().toUpperCase();
-    if (code === "APC350") {
+    if (promoWaivedFree && code) {
       return {
         baseInr,
         discountInr: baseInr,
         finalInr: 0,
-        promoNote: "100% Campus Cohort Scholarship Applied (₹0 Waiver)",
+        promoNote: "100% Scholarship Waiver Applied (₹0)",
       };
     }
     if (code === "LAUNCH20") {
@@ -850,7 +853,7 @@ export function SubscriptionTab({
       };
     }
     return { baseInr, discountInr: 0, finalInr: baseInr, promoNote: "" };
-  }, [checkoutTier, appliedPromo]);
+  }, [checkoutTier, appliedPromo, promoWaivedFree]);
 
   const generateUpiQrOrder = useCallback(
     async (tierId: TierCardSpec["id"], promoCode?: string) => {
@@ -1004,6 +1007,7 @@ export function SubscriptionTab({
     setCheckoutSuccess(null);
     setPromoInput("");
     setAppliedPromo("");
+    setPromoWaivedFree(false);
     setUtrNumber("");
     setUpiOrder(null);
     setCopiedVpa(false);
@@ -1011,33 +1015,56 @@ export function SubscriptionTab({
     void generateUpiQrOrder(tier.id, "");
   };
 
-  const handleApplyPromoCode = (codeToApply?: string) => {
+  const handleApplyPromoCode = async (codeToApply?: string) => {
     const clean = (codeToApply ?? promoInput).trim().toUpperCase();
     setPromoInput(clean);
     if (!clean) {
       setAppliedPromo("");
+      setPromoWaivedFree(false);
       setCheckoutError(null);
       if (checkoutTier) {
         void generateUpiQrOrder(checkoutTier.id, "");
       }
       return;
     }
-    if (clean === "APC350" || clean === "LAUNCH20") {
+    if (clean === "LAUNCH20") {
       setAppliedPromo(clean);
+      setPromoWaivedFree(false);
       setCheckoutError(null);
       if (checkoutTier) {
-        if (clean === "APC350") {
+        void generateUpiQrOrder(checkoutTier.id, clean);
+      }
+      return;
+    }
+    if (!checkoutTier) return;
+    setCheckoutError(null);
+    try {
+      const res = await fetch("/api/payments/upi/create-order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ planId: checkoutTier.id, promoCode: clean }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.order?.promoCode === clean) {
+        setAppliedPromo(clean);
+        if (Number(data.order.amountInr) === 0) {
+          setPromoWaivedFree(true);
           setUpiOrder(null);
           setUpiSecondsLeft(0);
         } else {
-          void generateUpiQrOrder(checkoutTier.id, clean);
+          setPromoWaivedFree(false);
+          setUpiOrder(data.order);
+          setUpiSecondsLeft(Number(data.order.expiresInSeconds || 900));
         }
+      } else {
+        setAppliedPromo("");
+        setPromoWaivedFree(false);
+        setCheckoutError("Invalid or expired promo code.");
       }
-    } else {
+    } catch {
       setAppliedPromo("");
-      setCheckoutError(
-        "Invalid promo code. Try APC350 (Campus Cohort Scholarship) or LAUNCH20 (20% off)."
-      );
+      setPromoWaivedFree(false);
+      setCheckoutError("Unable to validate promo code right now.");
     }
   };
 
@@ -1125,6 +1152,12 @@ export function SubscriptionTab({
             `${checkoutTier.title} activated via UPI QR (UTR ${cleanUtr})!`,
         });
         return;
+      }
+
+      if (pricingSummary.finalInr > 0 && paymentMethod !== "upi" && !razorpayConfigured) {
+        throw new Error(
+          "Card and NetBanking gateway is not configured yet. Please complete payment via Verified UPI QR."
+        );
       }
 
       // ₹0 Scholarship Promo or Secondary Card/NetBanking Flow
@@ -2159,12 +2192,12 @@ export function SubscriptionTab({
                         onChange={(e) =>
                           setPromoInput(e.target.value.toUpperCase())
                         }
-                        placeholder="Enter promo code (e.g. APC350 or LAUNCH20)"
+                        placeholder="Enter promo code"
                         className="editorial-input rounded-full px-3.5 py-1.5 text-xs font-semibold flex-1 min-w-0 bg-white"
                       />
                       <button
                         type="button"
-                        onClick={() => handleApplyPromoCode()}
+                        onClick={() => void handleApplyPromoCode()}
                         className="px-4 py-1.5 rounded-full text-xs font-bold bg-[#1d1d1f] text-white hover:bg-[#323236] transition cursor-pointer shrink-0"
                       >
                         Apply
@@ -2177,7 +2210,7 @@ export function SubscriptionTab({
                       </span>
                       <button
                         type="button"
-                        onClick={() => handleApplyPromoCode("LAUNCH20")}
+                        onClick={() => void handleApplyPromoCode("LAUNCH20")}
                         className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
                           appliedPromo === "LAUNCH20"
                             ? "bg-emerald-50 text-emerald-700 border-emerald-300"
@@ -2186,18 +2219,6 @@ export function SubscriptionTab({
                       >
                         <span>LAUNCH20</span>
                         <span className="text-[#6e6e73]">· 20% Off</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleApplyPromoCode("APC350")}
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
-                          appliedPromo === "APC350"
-                            ? "bg-emerald-50 text-emerald-700 border-emerald-300"
-                            : "bg-white text-[#1d1d1f] border-slate-200 hover:border-indigo-300"
-                        }`}
-                      >
-                        <span>APC350</span>
-                        <span className="text-[#6e6e73]">· ₹0 Waiver</span>
                       </button>
                       {appliedPromo && (
                         <button
@@ -2520,6 +2541,11 @@ export function SubscriptionTab({
 
                       {paymentMethod === "card" && (
                         <div className="rounded-2xl bg-white border border-black/[0.08] p-4 grid grid-cols-2 gap-3">
+                          {!razorpayConfigured && (
+                            <div className="col-span-2 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                              Card gateway is not configured on this server. Please switch to Verified UPI QR to complete your payment.
+                            </div>
+                          )}
                           <div className="col-span-2">
                             <label className="text-[11px] font-semibold text-[#6e6e73]">
                               Cardholder Name
@@ -2569,6 +2595,11 @@ export function SubscriptionTab({
 
                       {paymentMethod === "netbanking" && (
                         <div className="rounded-2xl bg-white border border-black/[0.08] p-4 space-y-2.5">
+                          {!razorpayConfigured && (
+                            <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                              NetBanking gateway is not configured on this server. Please switch to Verified UPI QR to complete your payment.
+                            </div>
+                          )}
                           <div className="text-[11px] font-semibold text-[#6e6e73]">
                             Choose Bank for Instant NetBanking Authorization:
                           </div>
@@ -2609,7 +2640,13 @@ export function SubscriptionTab({
                   {/* Primary Pay & Verify Button */}
                   <button
                     type="button"
-                    disabled={submittingCheckout || upiOrderLoading}
+                    disabled={
+                      submittingCheckout ||
+                      upiOrderLoading ||
+                      (pricingSummary.finalInr > 0 &&
+                        paymentMethod !== "upi" &&
+                        !razorpayConfigured)
+                    }
                     onClick={handleConfirmCheckout}
                     className="w-full py-3.5 px-5 rounded-2xl text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-60 bg-gradient-to-r from-[#0b1f4b] via-[#122e6d] to-[#1d4ed8] hover:brightness-110 text-white transition"
                   >

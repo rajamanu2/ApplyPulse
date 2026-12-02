@@ -95,7 +95,11 @@ export async function GET(request: Request) {
               COALESCE(s.plan_id, 'free_trial') as plan_id,
               COALESCE(p.candidate_track, 'student_passout') as candidate_track
        FROM users u
-       LEFT JOIN subscriptions s ON s.user_id = u.id
+       LEFT JOIN (
+         SELECT user_id, plan_id
+         FROM subscriptions
+         WHERE id IN (SELECT MAX(id) FROM subscriptions GROUP BY user_id)
+       ) s ON s.user_id = u.id
        LEFT JOIN student_profiles p ON p.user_id = u.id
        WHERE u.role = 'student'
        ORDER BY u.id DESC
@@ -230,10 +234,7 @@ export async function GET(request: Request) {
   const growthMultiplier = 1 + Math.max(-0.25, Math.min(0.5, signupsGrowthPct / 400));
 
   const projectedViews30d = Math.round(dailyViewsAvg * 30 * growthMultiplier);
-  const projectedSignups30d = Math.max(
-    Math.round(dailySignupsAvg * 30 * growthMultiplier),
-    joinedWindow > 0 ? joinedWindow : 0
-  );
+  const projectedSignups30d = Math.round(dailySignupsAvg * 30 * growthMultiplier);
   const avgRevPerPaid =
     subMetrics.paidSubscribers > 0
       ? Math.round(subMetrics.mrrInr / subMetrics.paidSubscribers)

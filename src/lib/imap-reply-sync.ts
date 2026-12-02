@@ -383,7 +383,7 @@ export function normalizeCompanyBrandRoot(rawCompany: string): string {
     .trim();
 
   // Strip multi-word corporate/regional suffixes first
-  let stripped = cleanedLower
+  const stripped = cleanedLower
     .replace(
       /\b(india\s+development\s+cent(?:er|re)|development\s+cent(?:er|re)|global\s+delivery\s+cent(?:er|re)|delivery\s+cent(?:er|re)|acceleration\s+cent(?:er|re)|capability\s+cent(?:er|re)|verified\s+clients?|talent\s+network|global\s+in-house\s+cent(?:er|re))\b/g,
       " "
@@ -1517,7 +1517,7 @@ function processSingleIncomingEmailIntoDb(params: {
   }
 
   // 2. Match against ALL 830+ (up to 5,000) student applications using brand-root + role overlap
-  let matchApp = findBestMatchingApplication(apps, {
+  const matchApp = findBestMatchingApplication(apps, {
     fromAddr,
     fromDomain,
     fromName,
@@ -2082,8 +2082,39 @@ export async function syncGmailRepliesForStudent(
         totalSaved,
         matchedCompanies,
       };
-    } catch {
-      // Fall through to live IMAP if Google OAuth is not configured or throws
+    } catch (oauthErr) {
+      const hasImapFallback = Boolean(
+        profile?.smtp_user &&
+          profile?.smtp_pass &&
+          !profile.smtp_user.toLowerCase().endsWith("@apc.edu")
+      );
+      if (!hasImapFallback) {
+        let existingRealCount = 0;
+        try {
+          const row = db
+            .prepare("SELECT COUNT(*) as c FROM gmail_messages WHERE student_id = ?")
+            .get(studentId) as { c?: number } | undefined;
+          existingRealCount = Number(row?.c || 0);
+        } catch {
+          existingRealCount = 0;
+        }
+        const oauthMsg =
+          oauthErr instanceof Error && oauthErr.message
+            ? oauthErr.message
+            : "Google Gmail OAuth token expired or revoked.";
+        return {
+          ok: false,
+          mode: "not_connected",
+          imapConnected: false,
+          scanned: 0,
+          newReplies: 0,
+          interviewsDetected: 0,
+          totalSaved: existingRealCount,
+          matchedCompanies: [],
+          error: `Google Gmail OAuth sync failed (${oauthMsg}). Please click 'Continue with Google' to reconnect your Gmail account.`,
+        };
+      }
+      // Fall through to live IMAP if IMAP credentials are also configured
     }
   }
 

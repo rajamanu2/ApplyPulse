@@ -666,6 +666,8 @@ export function AdminDashboard({
   notify,
 }: AdminDashboardProps) {
   const [data, setData] = useState<AdminOverviewData | null>(null);
+  const [loadingOverview, setLoadingOverview] = useState(true);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [selectedCenter, setSelectedCenter] = useState<string>("all");
   const [navOpen, setNavOpen] = useState(false);
   const [runningCohort, setRunningCohort] = useState(false);
@@ -689,6 +691,7 @@ export function AdminDashboard({
     subtitle: string;
     mode: "students" | "apps";
     apps?: AdminApplication[];
+    totalCount?: number;
   } | null>(null);
   const [selectedStudentId, setSelectedStudentId] = useState<number | null>(null);
   const [subSummaryApi, setSubSummaryApi] = useState<Record<string, unknown> | null>(null);
@@ -725,40 +728,52 @@ export function AdminDashboard({
 
   const loadOverview = useCallback(
     async (center = selectedCenter): Promise<AdminOverviewData | null> => {
-      const qs = center !== "all" ? `?center=${encodeURIComponent(center)}` : "";
-      const [overviewRes, subsRes, healthRes, analyticsRes] = await Promise.all([
-        fetch(`/api/admin/overview${qs}`, { cache: "no-store" }),
-        fetch("/api/admin/subscriptions", { cache: "no-store" }).catch(() => null),
-        fetch("/api/health", { cache: "no-store" }).catch(() => null),
-        fetch(`/api/admin/analytics?days=${analyticsDays}`, { cache: "no-store" }).catch(() => null),
-      ]);
-      if (subsRes && subsRes.ok) {
-        try {
-          setSubSummaryApi((await subsRes.json()) as Record<string, unknown>);
-        } catch {
-          // ignore
+      try {
+        const qs = center !== "all" ? `?center=${encodeURIComponent(center)}` : "";
+        const [overviewRes, subsRes, healthRes, analyticsRes] = await Promise.all([
+          fetch(`/api/admin/overview${qs}`, { cache: "no-store" }),
+          fetch("/api/admin/subscriptions", { cache: "no-store" }).catch(() => null),
+          fetch("/api/health", { cache: "no-store" }).catch(() => null),
+          fetch(`/api/admin/analytics?days=${analyticsDays}`, { cache: "no-store" }).catch(() => null),
+        ]);
+        if (subsRes && subsRes.ok) {
+          try {
+            setSubSummaryApi((await subsRes.json()) as Record<string, unknown>);
+          } catch {
+            // ignore
+          }
         }
-      }
-      if (analyticsRes && analyticsRes.ok) {
-        try {
-          setAnalyticsData((await analyticsRes.json()) as AdminAnalyticsData);
-        } catch {
-          // ignore
+        if (analyticsRes && analyticsRes.ok) {
+          try {
+            setAnalyticsData((await analyticsRes.json()) as AdminAnalyticsData);
+          } catch {
+            // ignore
+          }
         }
-      }
-      if (healthRes && healthRes.ok) {
-        try {
-          setHealthInfo((await healthRes.json()) as RealtimeHealthInfo);
-        } catch {
-          // ignore
+        if (healthRes && healthRes.ok) {
+          try {
+            setHealthInfo((await healthRes.json()) as RealtimeHealthInfo);
+          } catch {
+            // ignore
+          }
         }
+        if (overviewRes.ok) {
+          const nextData = (await overviewRes.json()) as AdminOverviewData;
+          setData(nextData);
+          setOverviewError(null);
+          return nextData;
+        }
+        const errJson = await overviewRes.json().catch(() => ({}));
+        setOverviewError(
+          String(errJson.error || `Failed to load admin overview (HTTP ${overviewRes.status})`)
+        );
+        return null;
+      } catch {
+        setOverviewError("Network error while loading admin overview. Please retry.");
+        return null;
+      } finally {
+        setLoadingOverview(false);
       }
-      if (overviewRes.ok) {
-        const nextData = (await overviewRes.json()) as AdminOverviewData;
-        setData(nextData);
-        return nextData;
-      }
-      return null;
     },
     [selectedCenter, analyticsDays]
   );
@@ -910,9 +925,11 @@ export function AdminDashboard({
           const updated = Number(
             json.updatedCount ?? json.updated ?? json.studentsUpdated ?? json.count ?? -1
           );
-          if (!res.ok || updated === 0) {
+          if (!res.ok) {
+            notify(json.error || "Failed to assign cohort plan across centres", "error");
+          } else if (updated === 0) {
             const centers = ["Koyyuru", "Chintapalli", "Araku", "Pedabayalu", "Paderu"];
-            await Promise.all(
+            const results = await Promise.all(
               centers.map((c) =>
                 fetch("/api/admin/subscriptions", {
                   method: "POST",
@@ -921,9 +938,17 @@ export function AdminDashboard({
                 })
               )
             );
+            const okCount = results.filter((r) => r.ok).length;
+            if (okCount === 0) {
+              notify("Failed to assign cohort plan across RN Training Centres", "error");
+            } else {
+              notify(`Granted ${planLabel} across ${okCount} RN Training Centre(s)!`, "success");
+              await loadOverview();
+            }
+          } else {
+            notify(`Granted ${planLabel} across all RN Training Centres (${updated} candidates)!`, "success");
+            await loadOverview();
           }
-          notify(`Granted ${planLabel} across all 5 RN Training Centres!`, "success");
-          await loadOverview();
         } else {
           const res = await fetch("/api/admin/subscriptions", {
             method: "POST",
@@ -954,7 +979,7 @@ export function AdminDashboard({
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/admin/students/import", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(
           `Onboarded ${json.created} new student(s) from ${json.filename} (${json.skipped} skipped)`,
@@ -964,6 +989,8 @@ export function AdminDashboard({
       } else {
         notify(json.error || "Bulk student import failed", "error");
       }
+    } catch {
+      notify("Network error during bulk student import", "error");
     } finally {
       setUploadingStudents(false);
       e.target.value = "";
@@ -1048,11 +1075,15 @@ export function AdminDashboard({
     setSyncingJobs(true);
     try {
       const res = await fetch("/api/jobs/sync", { method: "POST" });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(`Synced ${json.added} live open jobs across 100+ Job Websites, Big Tech & Direct ATS`, "success");
         await loadOverview();
+      } else {
+        notify(json.error || "Failed to sync jobs", "error");
       }
+    } catch {
+      notify("Network error while syncing jobs", "error");
     } finally {
       setSyncingJobs(false);
     }
@@ -1066,13 +1097,15 @@ export function AdminDashboard({
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/hr-contacts/import", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(`Imported ${json.imported} shared HR contacts from ${json.filename}`, "success");
         await loadOverview();
       } else {
         notify(json.error || "Import failed", "error");
       }
+    } catch {
+      notify("Network error during HR Excel import", "error");
     } finally {
       setUploadingExcel(false);
       e.target.value = "";
@@ -1094,6 +1127,7 @@ export function AdminDashboard({
             .filter(Boolean),
         }),
       });
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(`Published Campus Drive: ${jobForm.title} at ${jobForm.company}`, "success");
         setShowPostJob(false);
@@ -1108,8 +1142,10 @@ export function AdminDashboard({
         });
         await loadOverview();
       } else {
-        notify("Failed to publish job", "error");
+        notify(json.error || "Failed to publish job", "error");
       }
+    } catch {
+      notify("Network error while publishing campus job", "error");
     } finally {
       setPostingJob(false);
     }
@@ -1281,7 +1317,11 @@ export function AdminDashboard({
                 </span>
               </SakugaActionButton>
               <a
-                href="/api/admin/export"
+                href={
+                  selectedCenter === "all"
+                    ? "/api/admin/export"
+                    : `/api/admin/export?center=${encodeURIComponent(selectedCenter)}`
+                }
                 className="btn btn-sm btn-outline-primary rounded-pill px-3 d-inline-flex align-items-center gap-1.5 text-nowrap fw-semibold"
               >
                 <Download className="w-3.5 h-3.5" /> Export CSV
@@ -1299,6 +1339,36 @@ export function AdminDashboard({
       </nav>
 
       <main className="flex-1 w-full min-w-0 max-w-full overflow-x-hidden px-4 sm:px-6 lg:px-8 py-7 space-y-6">
+        {!data && loadingOverview && (
+          <div className="bento-card rounded-3xl p-10 flex flex-col items-center justify-center gap-3 text-center">
+            <RefreshCw className="w-6 h-6 text-indigo-600 animate-spin" />
+            <div className="text-sm font-bold text-[#1d1d1f]">
+              Loading RN Placements Admin Dashboard...
+            </div>
+            <div className="text-xs text-[#6e6e73]">
+              Syncing cohort analytics, ATS scores, and live application telemetry.
+            </div>
+          </div>
+        )}
+        {!data && !loadingOverview && overviewError && (
+          <div className="bento-card rounded-3xl p-8 flex flex-col items-center justify-center gap-3 text-center border border-rose-200 bg-rose-50/40">
+            <div className="text-sm font-extrabold text-rose-700">
+              Unable to load Admin Overview
+            </div>
+            <div className="text-xs text-[#52525b] max-w-md">{overviewError}</div>
+            <button
+              type="button"
+              onClick={() => {
+                setLoadingOverview(true);
+                setOverviewError(null);
+                void loadOverview(selectedCenter);
+              }}
+              className="px-4 py-2 rounded-full bg-[#1d1d1f] text-white text-xs font-semibold cursor-pointer hover:bg-indigo-700"
+            >
+              Retry Loading Dashboard
+            </button>
+          </div>
+        )}
         {data && (
           <>
             {/* Pastel Editorial Multi-Center Hero */}
@@ -1431,6 +1501,7 @@ export function AdminDashboard({
                             : "Live breakdown of verified applications across Campus Drives, HR Email & 100+ Job Websites, Big Tech & Direct ATS.",
                         mode: "apps",
                         apps: verifiedApps,
+                        totalCount: verifiedSubmittedTotal,
                       })
                     }
                     className="text-left bento-card bento-card-hover rounded-3xl p-5 cursor-pointer"
@@ -2584,6 +2655,11 @@ export function AdminDashboard({
                           {getPlanPillMeta(s.plan_id).shortLabel}
                         </option>
                       ))}
+                      {data.students.length > 120 && (
+                        <option disabled value="">
+                          — Showing first 120 of {data.students.length} students (use Cohort grant for all) —
+                        </option>
+                      )}
                     </select>
                   </div>
 
@@ -2735,6 +2811,7 @@ export function AdminDashboard({
                                   a.job_category === cat.category &&
                                   isAdminVerifiedSubmittedApp(a)
                               ),
+                              totalCount: cat.applications,
                             })
                           }
                           className="w-full text-left space-y-1.5 p-2 -mx-2 rounded-2xl hover:bg-[#f5f5f7] transition cursor-pointer"
@@ -3143,6 +3220,37 @@ export function AdminDashboard({
                   </tbody>
                 </table>
               </div>
+              {(() => {
+                const matchedCount = data.students.filter((s) => {
+                  if (
+                    personaFilter === "student_passout" &&
+                    s.candidate_track === "working_professional"
+                  )
+                    return false;
+                  if (
+                    personaFilter === "working_professional" &&
+                    s.candidate_track !== "working_professional"
+                  )
+                    return false;
+                  if (atsFilter === "ready" && s.ats_score < 80) return false;
+                  if (atsFilter === "good" && (s.ats_score < 60 || s.ats_score >= 80))
+                    return false;
+                  if (atsFilter === "coaching" && s.ats_score >= 60) return false;
+                  if (!studentSearch.trim()) return true;
+                  const q = studentSearch.toLowerCase();
+                  const tierLabel = getAtsTierMeta(s.ats_score).label;
+                  return `${s.full_name} ${s.email} ${s.center} ${s.college_branch} ${s.skills.join(" ")} ${s.ats_gaps.join(" ")} ${tierLabel}`
+                    .toLowerCase()
+                    .includes(q);
+                }).length;
+                if (matchedCount <= 100) return null;
+                return (
+                  <div className="px-5 py-3 border-t border-black/5 bg-[#f5f5f7]/60 text-[11px] font-semibold text-[#52525b] flex items-center justify-between">
+                    <span>Showing first 100 of {matchedCount} matching students</span>
+                    <span>Use search or center/ATS filters to narrow results</span>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Recent Applications */}
@@ -3243,6 +3351,13 @@ export function AdminDashboard({
             </div>
 
             <div className="overflow-y-auto flex-1">
+              {drillModal.mode === "apps" &&
+                drillModal.totalCount !== undefined &&
+                drillModal.totalCount > (drillModal.apps || []).length && (
+                  <div className="mb-3 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900">
+                    Showing latest {(drillModal.apps || []).length} of {drillModal.totalCount} matching applications (use Export CSV for full dataset).
+                  </div>
+                )}
               {drillModal.mode === "students" ? (
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
@@ -3762,6 +3877,19 @@ export function AdminDashboard({
                 type="text"
                 value={jobForm.tags}
                 onChange={(e) => setJobForm({ ...jobForm, tags: e.target.value })}
+                className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#1d1d1f] mb-1">
+                HR Contact Email (Optional)
+              </label>
+              <input
+                type="email"
+                value={jobForm.hr_email}
+                onChange={(e) => setJobForm({ ...jobForm, hr_email: e.target.value })}
+                placeholder="recruiter@company.com"
                 className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
               />
             </div>

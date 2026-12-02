@@ -1121,7 +1121,7 @@ export function extractEducationItemsFromLines(
 
         let degreePart = "";
         let schoolPart = pendingSchool;
-        let yearPart = lineYear || pendingYear;
+        const yearPart = lineYear || pendingYear;
         pendingSchool = "";
         pendingYear = "";
 

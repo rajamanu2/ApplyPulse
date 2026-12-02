@@ -1,10 +1,16 @@
 import crypto from "node:crypto";
 
-const RAW_SECRET =
-  process.env.AUTH_SECRET || "apc-student-job-portal-dev-secret-change-me";
+const DEV_FALLBACK_SECRET = "apc-student-job-portal-dev-secret-change-me";
 
 function getKey(): Buffer {
-  return crypto.createHash("sha256").update(RAW_SECRET).digest();
+  const secret = (process.env.AUTH_SECRET || "").trim();
+  if (!secret && process.env.NODE_ENV === "production") {
+    throw new Error("AUTH_SECRET environment variable must be set in production");
+  }
+  return crypto
+    .createHash("sha256")
+    .update(secret || DEV_FALLBACK_SECRET)
+    .digest();
 }
 
 export function encryptSecret(plainText: string): string {

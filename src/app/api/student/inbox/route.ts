@@ -153,6 +153,8 @@ export async function GET() {
       email: profile?.smtp_user || user.email,
       hasAppPassword: Boolean(profile?.smtp_pass),
       verified: Boolean(profile?.smtp_verified),
+      google_gmail_connected: Boolean(profile?.google_gmail_connected),
+      google_email: (profile as { google_email?: string } | null)?.google_email || "",
       ...telemetry,
     },
   });

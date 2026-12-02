@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 import {
   activateSubscription,
+  isEligibleForStudentPassoutTrack,
   isValidCandidateTrack,
   isValidPlanTier,
   setUserCandidateTrack,
@@ -45,6 +46,16 @@ export async function POST(request: Request) {
       );
     }
 
+    if (requestedTrack === "student_passout" && !isEligibleForStudentPassoutTrack(user.id)) {
+      return NextResponse.json(
+        {
+          error:
+            "Campus Student Mode (₹0 Full Access) requires a verified .edu / campus email or an Admin Cohort Grant.",
+        },
+        { status: 403 }
+      );
+    }
+
     const subscription = setUserCandidateTrack(user.id, requestedTrack);
     await saveServerlessStateOverlay(user.id);
 
@@ -70,18 +81,50 @@ export async function POST(request: Request) {
     );
   }
 
+  if (body.planId === "student_full_access" && !isEligibleForStudentPassoutTrack(user.id)) {
+    return NextResponse.json(
+      {
+        error:
+          "Campus Student Mode (₹0 Full Access) requires a verified .edu / campus email or an Admin Cohort Grant.",
+      },
+      { status: 403 }
+    );
+  }
+
   const normalizedPromo = (body.promoCode || "").trim().toUpperCase();
+  const freePromoCode = (process.env.PROMO_FREE_CODE || "").trim().toUpperCase();
+  const isValidFreePromo = Boolean(freePromoCode && normalizedPromo === freePromoCode);
+  const isValidDiscountPromo = normalizedPromo === "LAUNCH20";
+
   if (
     normalizedPromo &&
-    normalizedPromo !== "APC350" &&
-    normalizedPromo !== "LAUNCH20" &&
+    !isValidFreePromo &&
+    !isValidDiscountPromo &&
     normalizedPromo !== "STUDENT_FULL_ACCESS"
   ) {
     return NextResponse.json(
       {
-        error: `Invalid promo code "${normalizedPromo}". Valid codes: APC350 (Campus Scholarship) or LAUNCH20 (20% Off).`,
+        error: "Invalid or expired promo code.",
       },
       { status: 400 }
+    );
+  }
+
+  const plan = SUBSCRIPTION_PLANS[body.planId];
+  const expectedPayableInr =
+    body.planId === "student_full_access" || body.planId === "free_trial" || isValidFreePromo
+      ? 0
+      : isValidDiscountPromo
+        ? Math.max(0, plan.priceInr - Math.round(plan.priceInr * 0.2))
+        : plan.priceInr;
+
+  if (expectedPayableInr > 0) {
+    return NextResponse.json(
+      {
+        error:
+          "Unverified direct checkout is disabled for paid plans. Please complete payment using Verified UPI QR (/api/payments/upi/create-order).",
+      },
+      { status: 402 }
     );
   }
 
@@ -94,12 +137,11 @@ export async function POST(request: Request) {
 
   await saveServerlessStateOverlay(user.id);
 
-  const plan = SUBSCRIPTION_PLANS[body.planId];
   const promoNote =
-    result.promoApplied === "APC350"
-      ? " (100% Campus Cohort Scholarship applied)"
+    isValidFreePromo && result.promoApplied === freePromoCode
+      ? " (100% Scholarship waiver applied)"
       : result.promoApplied === "LAUNCH20"
-      ? " (20% LAUNCH20 discount applied)"
+      ? " (20% discount applied)"
       : "";
 
   const validityLabel = body.planId === "student_full_access" ? "Full Academic Year" : "30 days";

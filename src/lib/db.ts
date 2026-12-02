@@ -748,14 +748,21 @@ function seedInitialData(db: DatabaseSync) {
 
   // Ensure at least one Placement Cell Admin exists (configurable via env in production)
   const adminEmail = (process.env.ADMIN_EMAIL || "admin@apc.edu").trim().toLowerCase();
-  const adminPassword = process.env.ADMIN_PASSWORD || "admin123";
+  const configuredAdminPassword = (process.env.ADMIN_PASSWORD || "").trim();
   const adminExists = db.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get();
   if (!adminExists) {
-    const adminHash = bcrypt.hashSync(adminPassword, 10);
-    db.prepare(
-      `INSERT OR IGNORE INTO users (email, password_hash, full_name, role, college_branch, graduation_year)
-       VALUES (?, ?, ?, 'admin', 'Placement Cell', '2026')`
-    ).run(adminEmail, adminHash, "Placement Cell Admin");
+    if (process.env.NODE_ENV === "production" && !configuredAdminPassword) {
+      console.warn(
+        "[DB] Skipping default admin user seeding in production because ADMIN_PASSWORD is not set."
+      );
+    } else {
+      const adminPassword = configuredAdminPassword || "admin123";
+      const adminHash = bcrypt.hashSync(adminPassword, 10);
+      db.prepare(
+        `INSERT OR IGNORE INTO users (email, password_hash, full_name, role, college_branch, graduation_year)
+         VALUES (?, ?, ?, 'admin', 'Placement Cell', '2026')`
+      ).run(adminEmail, adminHash, "Placement Cell Admin");
+    }
   }
 
   // Auto-import bundled seed/ or parent workspace Excel HR Contact files if hr_contacts is empty

@@ -42,14 +42,11 @@ function isAuthorizedCronWebhook(request: Request): boolean {
   const headerSecret = request.headers.get("x-cron-secret")?.trim() || "";
   const providedSecret = bearerToken || headerSecret;
 
-  if (configuredSecret) {
-    return Boolean(providedSecret && safeSecretEqual(providedSecret, configuredSecret));
+  if (!configuredSecret) {
+    return false;
   }
 
-  // When CRON_SECRET is not configured, allow Vercel's internal cron header
-  const vercelCronHeader = request.headers.get("x-vercel-cron");
-  const userAgent = request.headers.get("user-agent") || "";
-  return vercelCronHeader === "1" || userAgent.toLowerCase().includes("vercel-cron");
+  return Boolean(providedSecret && safeSecretEqual(providedSecret, configuredSecret));
 }
 
 function parseBoolParam(value: string | null, defaultValue: boolean): boolean {

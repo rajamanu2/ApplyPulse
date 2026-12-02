@@ -7,8 +7,21 @@ import { isCorruptedFieldValue } from "./resume-parser";
 import { classifyJobEmail } from "./imap-reply-sync";
 
 export const OVERLAY_COOKIE_NAME = "apc_state_overlay";
-export const AUTH_SIGNING_SECRET =
-  process.env.AUTH_SECRET || "apc-student-job-portal-dev-secret-change-me";
+const DEV_FALLBACK_SECRET = "apc-student-job-portal-dev-secret-change-me";
+
+export function getAuthSigningSecret(): string {
+  const secret = (process.env.AUTH_SECRET || "").trim();
+  if (secret) return secret;
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.NEXT_PHASE !== "phase-production-build"
+  ) {
+    throw new Error("AUTH_SECRET environment variable must be set in production");
+  }
+  return DEV_FALLBACK_SECRET;
+}
+
+export const AUTH_SIGNING_SECRET = getAuthSigningSecret();
 
 export function getOverlayCookieNameForEmail(email?: string): string {
   const clean = (email || "").trim().toLowerCase();

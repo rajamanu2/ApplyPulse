@@ -701,15 +701,16 @@ export function AtsStudioTab({
   // Live ATS & Copilot states
   const [loadingAts, setLoadingAts] = useState(false);
   const [loadingCopilot, setLoadingCopilot] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [addingSkillKey, setAddingSkillKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [atsData, setAtsData] = useState<NormalizedAtsAnalysis | null>(null);
   const [copilotData, setCopilotData] = useState<CareerCopilotKit | null>(null);
 
-  // Resume Builder editable overrides
-  const [resumeRoleHeadline, setResumeRoleHeadline] = useState("");
-  const [resumeSummary, setResumeSummary] = useState("");
+  // Resume Builder editable overrides (null = use AI default; "" = user cleared)
+  const [resumeRoleHeadline, setResumeRoleHeadline] = useState<string | null>(null);
+  const [resumeSummary, setResumeSummary] = useState<string | null>(null);
   const [customHighlightBullet, setCustomHighlightBullet] = useState("");
   const [includeUpgradedBullets, setIncludeUpgradedBullets] = useState(true);
 
@@ -725,15 +726,15 @@ export function AtsStudioTab({
   });
   const [confidentIds, setConfidentIds] = useState<Record<string, boolean>>({});
 
-  // Editable LinkedIn note state for live <300 char counter
-  const [customLinkedInNote, setCustomLinkedInNote] = useState("");
+  // Editable LinkedIn note state for live <300 char counter (null = use template default)
+  const [customLinkedInNote, setCustomLinkedInNote] = useState<string | null>(null);
 
   // Resume + LinkedIn Cover Letter Studio states
   const [coverLetterStyle, setCoverLetterStyle] = useState<CoverLetterStyleOption>("executive");
   const [loadingCoverLetter, setLoadingCoverLetter] = useState(false);
   const [coverLetterData, setCoverLetterData] = useState<StudioCoverLetterData | null>(null);
-  const [editableClSubject, setEditableClSubject] = useState("");
-  const [editableClBody, setEditableClBody] = useState("");
+  const [editableClSubject, setEditableClSubject] = useState<string | null>(null);
+  const [editableClBody, setEditableClBody] = useState<string | null>(null);
   const [upgradingAllCoverLetters, setUpgradingAllCoverLetters] = useState(false);
   const [upgradedAllSummary, setUpgradedAllSummary] = useState<string | null>(null);
 
@@ -744,13 +745,14 @@ export function AtsStudioTab({
     }
   }, [initialJobId, selectedJobId]);
 
-  const skillsSignature = (profile.skills || []).join("|");
   useEffect(() => {
-    if (!initialJobId && sortedJobsByMatch.length > 0) {
-      setSelectedJobId(sortedJobsByMatch[0].id);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [skillsSignature, profile.resume_filename, sortedJobsByMatch[0]?.id]);
+    if (initialJobId || sortedJobsByMatch.length === 0) return;
+    setSelectedJobId((prev) =>
+      prev !== null && sortedJobsByMatch.some((j) => j.id === prev)
+        ? prev
+        : sortedJobsByMatch[0].id
+    );
+  }, [initialJobId, sortedJobsByMatch]);
 
   const selectedJob = useMemo(
     () => jobs.find((j) => j.id === selectedJobId) || null,
@@ -883,6 +885,7 @@ export function AtsStudioTab({
 
       setLoadingAts(true);
       setLoadingCopilot(true);
+      setApiError(null);
 
       const payload = isCustom
         ? {
@@ -908,6 +911,8 @@ export function AtsStudioTab({
           }).catch(() => null),
         ]);
 
+        const errors: string[] = [];
+
         if (atsRes && atsRes.ok) {
           const rawJson = (await atsRes.json()) as Record<string, unknown>;
           const normalized = normalizeApiAnalysis(rawJson, fallbackAnalysis);
@@ -919,6 +924,11 @@ export function AtsStudioTab({
           );
           setResumeSummary(normalized.tailoredSummary);
         } else {
+          errors.push(
+            atsRes
+              ? `Live ATS Analyzer failed (HTTP ${atsRes.status}); showing local estimate.`
+              : "Could not reach Live ATS Analyzer; showing local estimate."
+          );
           setAtsData(fallbackAnalysis);
           setResumeRoleHeadline(fallbackAnalysis.targetRole);
           setResumeSummary(fallbackAnalysis.tailoredSummary);
@@ -931,6 +941,16 @@ export function AtsStudioTab({
           if (liTemplate) {
             setCustomLinkedInNote(liTemplate.body);
           }
+        } else {
+          errors.push(
+            copilotRes
+              ? `AI Career Copilot failed (HTTP ${copilotRes.status}).`
+              : "Could not reach AI Career Copilot."
+          );
+        }
+
+        if (errors.length > 0) {
+          setApiError(errors.join(" "));
         }
 
         void fetchStudioCoverLetter({
@@ -965,13 +985,20 @@ export function AtsStudioTab({
   const activeAts = atsData || fallbackAnalysis;
   const activeCoverLetter = coverLetterData || fallbackCoverLetter;
 
-  const copyText = (key: string, text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    notify(`Copied ${label} to clipboard!`, "info");
-    setTimeout(() => {
-      setCopiedKey((prev) => (prev === key ? null : prev));
-    }, 1800);
+  const copyText = async (key: string, text: string, label: string) => {
+    try {
+      if (!navigator?.clipboard?.writeText) {
+        throw new Error("Clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      notify(`Copied ${label} to clipboard!`, "info");
+      setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    } catch {
+      notify(`Could not copy ${label}. Please copy manually.`, "error");
+    }
   };
 
   const handleAddSkillsAndRescan = async (skillsToAdd: string[], keyId: string) => {
@@ -1093,8 +1120,8 @@ export function AtsStudioTab({
       return;
     }
 
-    const effectiveHeadline = resumeRoleHeadline || activeAts.targetRole;
-    const effectiveSummary = resumeSummary || activeAts.tailoredSummary;
+    const effectiveHeadline = resumeRoleHeadline ?? activeAts.targetRole;
+    const effectiveSummary = resumeSummary ?? activeAts.tailoredSummary;
 
     const contactParts = [
       resumePhone,
@@ -1617,6 +1644,25 @@ export function AtsStudioTab({
         </div>
       </div>
 
+      {/* API Error Banner with Retry */}
+      {apiError && (
+        <div className="rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-800">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span className="break-words">{apiError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void runFullScan()}
+            disabled={loadingAts || loadingCopilot}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingAts || loadingCopilot ? "animate-spin" : ""}`} />
+            Retry Scan
+          </button>
+        </div>
+      )}
+
       {/* ===================================================================== */}
       {/* SUB-TAB 1: ATS SCORE & JD SCANNER                                     */}
       {/* ===================================================================== */}
@@ -2067,7 +2113,7 @@ export function AtsStudioTab({
                 </label>
                 <input
                   type="text"
-                  value={resumeRoleHeadline || activeAts.targetRole}
+                  value={resumeRoleHeadline ?? activeAts.targetRole}
                   onChange={(e) => setResumeRoleHeadline(e.target.value)}
                   className="w-full rounded-xl editorial-input px-3 py-2 text-xs font-semibold"
                 />
@@ -2088,7 +2134,7 @@ export function AtsStudioTab({
                 </div>
                 <textarea
                   rows={4}
-                  value={resumeSummary || activeAts.tailoredSummary}
+                  value={resumeSummary ?? activeAts.tailoredSummary}
                   onChange={(e) => setResumeSummary(e.target.value)}
                   className="w-full rounded-xl editorial-input p-3 text-xs leading-relaxed"
                 />
@@ -2137,13 +2183,13 @@ export function AtsStudioTab({
                 onClick={() => {
                   const plainText = [
                     resumeFullName.toUpperCase(),
-                    resumeRoleHeadline || activeAts.targetRole,
+                    resumeRoleHeadline ?? activeAts.targetRole,
                     `${resumePhone} | ${resumeEmail} | ${resumeLocation}${
                       resumeLinkedIn ? ` | ${resumeLinkedIn}` : ""
                     }`,
                     "",
                     "PROFESSIONAL SUMMARY",
-                    resumeSummary || activeAts.tailoredSummary,
+                    resumeSummary ?? activeAts.tailoredSummary,
                     "",
                     "TECHNICAL & DOMAIN SKILLS",
                     resumeSkills.join(", "),
@@ -2190,7 +2236,7 @@ export function AtsStudioTab({
                   {resumeFullName}
                 </h2>
                 <div className="text-sm font-bold text-[#1f2937] mt-0.5">
-                  {resumeRoleHeadline || activeAts.targetRole}
+                  {resumeRoleHeadline ?? activeAts.targetRole}
                 </div>
                 <div className="text-xs text-[#4b5563] mt-1 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5">
                   <span>{resumePhone}</span>
@@ -2213,7 +2259,7 @@ export function AtsStudioTab({
                   Professional Summary
                 </h3>
                 <p className="text-xs text-[#1f2937] leading-relaxed">
-                  {resumeSummary || activeAts.tailoredSummary}
+                  {resumeSummary ?? activeAts.tailoredSummary}
                 </p>
               </div>
 
@@ -2505,7 +2551,7 @@ export function AtsStudioTab({
                     onClick={() =>
                       copyText(
                         "cl-body-only",
-                        editableClBody || activeCoverLetter.body,
+                        editableClBody ?? activeCoverLetter.body,
                         "Tailored Cover Letter"
                       )
                     }
@@ -2523,8 +2569,8 @@ export function AtsStudioTab({
                     onClick={() =>
                       copyText(
                         "cl-full-email",
-                        `Subject: ${editableClSubject || activeCoverLetter.subject}\n\n${
-                          editableClBody || activeCoverLetter.body
+                        `Subject: ${editableClSubject ?? activeCoverLetter.subject}\n\n${
+                          editableClBody ?? activeCoverLetter.body
                         }`,
                         "Subject + Cover Letter"
                       )
@@ -2549,7 +2595,7 @@ export function AtsStudioTab({
                     onClick={() =>
                       copyText(
                         "cl-subject-only",
-                        editableClSubject || activeCoverLetter.subject,
+                        editableClSubject ?? activeCoverLetter.subject,
                         "Subject Line"
                       )
                     }
@@ -2560,7 +2606,7 @@ export function AtsStudioTab({
                 </div>
                 <input
                   type="text"
-                  value={editableClSubject || activeCoverLetter.subject}
+                  value={editableClSubject ?? activeCoverLetter.subject}
                   onChange={(e) => setEditableClSubject(e.target.value)}
                   className="w-full min-w-0 rounded-xl editorial-input px-3.5 py-2.5 text-xs font-semibold"
                 />
@@ -2572,7 +2618,7 @@ export function AtsStudioTab({
                 </label>
                 <textarea
                   rows={15}
-                  value={editableClBody || activeCoverLetter.body}
+                  value={editableClBody ?? activeCoverLetter.body}
                   onChange={(e) => setEditableClBody(e.target.value)}
                   className="w-full min-w-0 rounded-2xl editorial-input p-4 text-xs sm:text-[13px] leading-relaxed font-sans"
                 />
@@ -2742,6 +2788,23 @@ export function AtsStudioTab({
           {loadingCopilot && !copilotData ? (
             <div className="bento-card rounded-[28px] p-10 text-center text-xs font-semibold text-[#6e6e73]">
               Generating tailored technical &amp; STAR interview flashcards...
+            </div>
+          ) : !copilotData ? (
+            <div className="bento-card rounded-[28px] p-10 text-center space-y-3">
+              <div className="text-sm font-bold text-[#1d1d1f]">
+                Could not load AI Mock Interview Copilot flashcards
+              </div>
+              <p className="text-xs text-[#6e6e73]">
+                The career copilot endpoint returned an error or was unreachable.
+              </p>
+              <button
+                type="button"
+                onClick={() => void runFullScan()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full btn-indigo text-xs font-bold cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry Copilot Scan
+              </button>
             </div>
           ) : (
             <>
@@ -3135,7 +3198,7 @@ export function AtsStudioTab({
               {(copilotData?.outreachTemplates || []).map((tpl) => {
                 const isLinkedIn = tpl.id === "linkedin_note";
                 const effectiveBody = isLinkedIn
-                  ? customLinkedInNote || tpl.body
+                  ? customLinkedInNote ?? tpl.body
                   : tpl.body;
                 const charCount = effectiveBody.length;
 
@@ -3251,7 +3314,7 @@ export function AtsStudioTab({
                 ])
               ),
               min_salary: profile.min_salary,
-              cover_letter: editableClBody || activeCoverLetter.body,
+              cover_letter: editableClBody ?? activeCoverLetter.body,
               experience_highlights: activeCoverLetter.experienceHighlights,
               linkedin_companies: activeCoverLetter.linkedinCompanies,
               certifications: activeCoverLetter.certifications,

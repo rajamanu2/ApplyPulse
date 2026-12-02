@@ -6,12 +6,19 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const configured = isGoogleOAuthConfigured();
   const callbackUrl = resolveGoogleRedirectUri(request.url);
+  let requestOrigin = "http://localhost:3000";
+  try {
+    requestOrigin = new URL(request.url).origin;
+  } catch {
+    // ignore invalid request url
+  }
+  const appOrigin = (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || requestOrigin).replace(/\/+$/, "");
 
   return NextResponse.json({
     ok: true,
     configured,
     callbackUrl,
-    callbackUrlLocal: "http://localhost:3000/api/auth/google/callback",
-    callbackUrlProd: "https://student-job-portal-kappa.vercel.app/api/auth/google/callback",
+    callbackUrlLocal: `${requestOrigin}/api/auth/google/callback`,
+    callbackUrlProd: `${appOrigin}/api/auth/google/callback`,
   });
 }

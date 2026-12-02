@@ -86,7 +86,7 @@ function parsePastedEmail(
   // 4. Fallback for email if still missing: check if there's any corporate email inside the whole text
   if (!fromEmail) {
     const anyEmail = text.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
-    if (anyEmail && !anyEmail[1].endsWith("@apc.edu")) {
+    if (anyEmail) {
       fromEmail = anyEmail[1].toLowerCase();
     }
   }

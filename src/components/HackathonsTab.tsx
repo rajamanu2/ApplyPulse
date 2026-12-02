@@ -121,7 +121,11 @@ export function HackathonsTab({
           );
         }
       } else {
-        throw new Error(data.error || "Failed to parse hackathon data");
+        const errDetails =
+          Array.isArray(data.errors) && data.errors.length > 0
+            ? data.errors.slice(0, 2).join(" | ")
+            : "";
+        throw new Error(data.error || errDetails || "Failed to load hackathon data");
       }
     } catch (err: any) {
       notify?.(err?.message || "Failed to load hackathons", "error");
@@ -150,9 +154,13 @@ export function HackathonsTab({
         throw new Error(data.error || "Failed to update tracking");
       }
 
-      setHackathons((prev) =>
-        prev.map((h) => (h.id === hackathonId ? { ...h, bookmark_status: newStatus } : h))
-      );
+      setHackathons((prev) => {
+        const next = prev.map((h) =>
+          h.id === hackathonId ? { ...h, bookmark_status: newStatus } : h
+        );
+        onHackathonsUpdated?.(next);
+        return next;
+      });
 
       if (newStatus === "saved") {
         notify?.("Hackathon saved to your tracked list!", "success");
@@ -234,12 +242,32 @@ export function HackathonsTab({
         return b.registrations_count - a.registrations_count;
       }
       if (sortBy === "prize") {
-        const numA = parseInt(a.prize_pool.replace(/[^0-9]/g, ""), 10) || 0;
-        const numB = parseInt(b.prize_pool.replace(/[^0-9]/g, ""), 10) || 0;
-        return numB - numA;
+        const parsePrizeUsd = (raw: string): number => {
+          const match = (raw || "").match(/([\d,]+(?:\.\d+)?)\s*(k|m)?/i);
+          if (!match) return 0;
+          let num = parseFloat(match[1].replace(/,/g, "")) || 0;
+          const suffix = (match[2] || "").toLowerCase();
+          if (suffix === "k") num *= 1000;
+          if (suffix === "m") num *= 1000000;
+          if (/₹|inr|rs\.?/i.test(raw)) num = num / 83;
+          return num;
+        };
+        return parsePrizeUsd(b.prize_pool) - parsePrizeUsd(a.prize_pool);
       }
       if (sortBy === "deadline") {
-        return (a.deadline_label || "").localeCompare(b.deadline_label || "");
+        const parseDeadlineRank = (item: HackathonItem): number => {
+          const endMs = item.end_date ? Date.parse(item.end_date) : NaN;
+          if (Number.isFinite(endMs)) return endMs;
+          const lbl = (item.deadline_label || "").toLowerCase();
+          const dayMatch = lbl.match(/(\d+)\s*day/);
+          if (dayMatch) return Date.now() + Number(dayMatch[1]) * 86400000;
+          const hrMatch = lbl.match(/(\d+)\s*hour/);
+          if (hrMatch) return Date.now() + Number(hrMatch[1]) * 3600000;
+          const startMs = item.start_date ? Date.parse(item.start_date) : NaN;
+          if (Number.isFinite(startMs)) return startMs;
+          return Number.MAX_SAFE_INTEGER;
+        };
+        return parseDeadlineRank(a) - parseDeadlineRank(b);
       }
       return 0;
     });
@@ -287,7 +315,11 @@ export function HackathonsTab({
               </span>
               <span className="inline-flex items-center gap-1.5 bg-white/80 px-2.5 py-1 rounded-full border border-black/[0.04]">
                 <Trophy className="w-3.5 h-3.5 text-indigo-600" />
-                <span>$2.5M+ Collective Prize Pools</span>
+                <span>
+                  {hackathons.length > 0
+                    ? `${hackathons.filter((h) => Boolean(h.prize_pool)).length} Prize-Backed Challenges`
+                    : "Cash Prizes, Grants & PPOs"}
+                </span>
               </span>
             </div>
           </div>
@@ -542,7 +574,7 @@ export function HackathonsTab({
           <div className="space-y-1">
             <h3 className="text-base font-bold text-gray-900">No hackathons found matching your filters</h3>
             <p className="text-xs text-gray-500 max-w-md mx-auto">
-              Try adjusting your search query, selecting "All Worldwide", or sync live APIs to fetch the latest global challenge drops.
+              Try adjusting your search query, selecting &quot;All Worldwide&quot;, or sync live APIs to fetch the latest global challenge drops.
             </p>
           </div>
           <div className="pt-2 flex justify-center gap-3">

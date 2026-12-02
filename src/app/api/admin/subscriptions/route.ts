@@ -47,6 +47,13 @@ export async function POST(request: Request) {
   // Optional direct track switch by Admin for a single user
   if (body.userId && isValidCandidateTrack(body.candidateTrack) && !body.planId) {
     const targetUserId = Number(body.userId);
+    const db = getDb();
+    const targetUser = db
+      .prepare("SELECT id FROM users WHERE id = ?")
+      .get(targetUserId) as { id: number } | undefined;
+    if (!targetUser) {
+      return NextResponse.json({ error: "Student not found" }, { status: 404 });
+    }
     const subscription = setUserCandidateTrack(targetUserId, body.candidateTrack);
     return NextResponse.json({
       ok: true,
@@ -122,7 +129,7 @@ export async function POST(request: Request) {
           .prepare(
             `SELECT id FROM users
              WHERE role = 'student'
-               AND LOWER(TRIM(COALESCE(NULLIF(center, ''), 'Paderu'))) = LOWER(TRIM(?))
+               AND LOWER(TRIM(COALESCE(NULLIF(center, ''), 'Remote / Global'))) = LOWER(TRIM(?))
              ORDER BY id ASC`
           )
           .all(center) as { id: number }[]);

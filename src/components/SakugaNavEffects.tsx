@@ -32,28 +32,27 @@ export function SakugaSparkIcon({
 }
 
 /**
- * ApplyPulse brand emblem with a crisp geometric pulse-bolt mark and
- * subtle expanding sakuga impact ring on hover.
+ * ApplyPulse brand emblem using the official Briefcase Spark mark and
+ * subtle expanding sakuga impact ring on hover. When a custom monochrome `icon`
+ * is passed (e.g. AdminDashboard ShieldCheck), keeps the dark container.
  */
 export function ApplyPulseEmblem({ icon }: { icon?: React.ReactNode }) {
   return (
-    <span className="sakuga-emblem d-inline-flex align-items-center justify-content-center rounded-3 position-relative">
+    <span
+      className={`sakuga-emblem ${icon ? "" : "sakuga-emblem--brand "}d-inline-flex align-items-center justify-content-center rounded-3 position-relative`}
+    >
       <span className="sakuga-emblem-ring" aria-hidden="true" />
       {icon ?? (
-        <svg
-          width="18"
-          height="18"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src="/applypulse-icon.png"
+          alt=""
+          width={30}
+          height={30}
           aria-hidden="true"
           className="sakuga-emblem-glyph"
-        >
-          <path d="M13 2L4.5 13.5H11.5L10.5 22L19.5 10.5H12.5L13 2Z" />
-        </svg>
+          style={{ width: 30, height: 30, objectFit: "contain" }}
+        />
       )}
       <span className="sakuga-emblem-spark" aria-hidden="true">
         <SakugaSparkIcon color="#818cf8" />

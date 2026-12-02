@@ -806,6 +806,7 @@ export function LiveInterviewArena({
   const [resumableSession, setResumableSession] = useState<{
     session: ActiveSessionState;
     question: NormalizedQuestion;
+    turns: QuestionTurnReview[];
   } | null>(null);
   const [stats, setStats] = useState<{
     highestUnlockedLevel: number;
@@ -1177,6 +1178,13 @@ export function LiveInterviewArena({
         cache: "no-store",
       });
       if (!res.ok) {
+        const errData = asRecord(await res.json().catch(() => ({})));
+        setErrorBanner(
+          String(
+            errData.error ??
+              `Could not load live interview roadmap (HTTP ${res.status}).`
+          )
+        );
         if (!silent) setLoadingRoadmap(false);
         return;
       }
@@ -1253,6 +1261,18 @@ export function LiveInterviewArena({
           const qIdx = Number(
             sObj.currentQuestionIdx ?? sObj.current_question_idx ?? 0
           );
+          const rawAnswers = Array.isArray(sObj.answers) ? sObj.answers : [];
+          const restoredTurns: QuestionTurnReview[] = rawAnswers.map((item, idx) => {
+            const aObj = asRecord(item);
+            return {
+              questionNumber: Number(aObj.questionNumber ?? idx + 1),
+              prompt: String(aObj.prompt ?? `Question ${idx + 1}`),
+              category: String(aObj.category ?? "Interview Turn"),
+              isFollowUp: Boolean(aObj.isFollowUp ?? false),
+              answerText: String(aObj.answerText ?? ""),
+              evaluation: normalizeEvaluation(aObj.evaluation ?? aObj),
+            };
+          });
           setResumableSession({
             session: {
               sessionId: sId,
@@ -1273,6 +1293,7 @@ export function LiveInterviewArena({
               interviewerGreeting: "",
             },
             question: normalizeQuestion(rawCurQ, qIdx + 1, stageDef.timerSec),
+            turns: restoredTurns,
           });
         } else {
           setResumableSession(null);
@@ -1457,10 +1478,11 @@ export function LiveInterviewArena({
     setUsedVoiceInTurn(false);
     setLatestEvaluation(null);
     setPendingAdvance(null);
-    setTurnHistory([]);
+    setTurnHistory(resumableSession.turns || []);
     setShowModelAnswer(false);
     setTimeRemainingSec(resumableSession.question.timerSec);
     setQuestionElapsedSec(0);
+    setResumableSession(null);
     setViewMode("room");
     speakText(resumableSession.question.prompt);
   }, [resumableSession, stopSpeaking, stopListening, speakText]);
@@ -2046,7 +2068,10 @@ export function LiveInterviewArena({
               title="Live Question Countdown Timer"
             >
               <Clock className="w-3.5 h-3.5 shrink-0" />
-              <span className="tabular-nums">{formatCountdown(timeRemainingSec)}</span>
+              <span className="tabular-nums">
+                {formatCountdown(timeRemainingSec)}
+                {timeRemainingSec === 0 && !pendingAdvance ? " · Time's Up" : ""}
+              </span>
             </span>
 
             <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium bg-[#f5f5f7] text-[#6e6e73] border border-black/[0.06] max-w-[240px] truncate">
@@ -2268,6 +2293,38 @@ export function LiveInterviewArena({
                     {micNotice ||
                       "Browser SpeechRecognition is unavailable in this browser; type or edit your hybrid response directly below."}
                   </span>
+                </div>
+              )}
+
+              {timeRemainingSec === 0 && !pendingAdvance && (
+                <div className="rounded-2xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-900">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span className="font-semibold">
+                      Time&apos;s up for this question! You can still finish typing and submit your answer, or skip to the next question.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {answerText.trim() ? (
+                      <button
+                        type="button"
+                        disabled={submittingAnswer}
+                        onClick={handleSubmitAnswer}
+                        className="px-3 py-1 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        Submit Now
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={submittingAnswer}
+                        onClick={handleSkipQuestion}
+                        className="px-3 py-1 rounded-full bg-white border border-rose-300 text-rose-800 hover:bg-rose-100 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        Skip Question
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

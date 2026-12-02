@@ -1,3 +1,5 @@
+import { readFileSync } from "fs";
+import { join } from "path";
 import { ImageResponse } from "next/og";
 
 export const alt = "ApplyPulse — Auto Apply for Jobs with AI Across 125+ Portals";
@@ -8,6 +10,11 @@ export const size = {
 export const contentType = "image/png";
 
 export default function OpenGraphImage() {
+  const iconBase64 = readFileSync(
+    join(process.cwd(), "public", "applypulse-icon.png")
+  ).toString("base64");
+  const iconDataUri = `data:image/png;base64,${iconBase64}`;
+
   return new ImageResponse(
     (
       <div
@@ -32,22 +39,14 @@ export default function OpenGraphImage() {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-            <div
-              style={{
-                width: "52px",
-                height: "52px",
-                borderRadius: "16px",
-                background: "#1d1d1f",
-                color: "#ffffff",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontSize: "26px",
-                fontWeight: 800,
-              }}
-            >
-              AP
-            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={iconDataUri}
+              alt="ApplyPulse"
+              width={52}
+              height={52}
+              style={{ width: "52px", height: "52px", objectFit: "contain" }}
+            />
             <div style={{ fontSize: "30px", fontWeight: 800, letterSpacing: "-0.02em" }}>
               ApplyPulse
             </div>

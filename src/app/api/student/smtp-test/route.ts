@@ -38,6 +38,8 @@ export async function POST() {
         user: profile.smtp_user,
         pass: profile.smtp_pass,
       },
+      googleOAuthUserId: profile.google_gmail_connected ? user.id : undefined,
+      requireAttachment: false,
     });
 
     if (!res.success) {

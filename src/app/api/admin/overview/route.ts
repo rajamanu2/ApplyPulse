@@ -164,13 +164,24 @@ export async function GET(request: Request) {
         expires_at: String(sr.expires_at || ""),
       });
     }
-    const txSummary = db
-      .prepare(
-        `SELECT COALESCE(SUM(amount_inr), 0) as rev, COUNT(*) as txCount
-         FROM payment_transactions
-         WHERE status = 'paid'`
-      )
-      .get() as { rev: number; txCount: number } | undefined;
+    const txSummary =
+      centerFilter === "all"
+        ? (db
+            .prepare(
+              `SELECT COALESCE(SUM(amount_inr), 0) as rev, COUNT(*) as txCount
+               FROM payment_transactions
+               WHERE status = 'paid'`
+            )
+            .get() as { rev: number; txCount: number } | undefined)
+        : (db
+            .prepare(
+              `SELECT COALESCE(SUM(pt.amount_inr), 0) as rev, COUNT(*) as txCount
+               FROM payment_transactions pt
+               JOIN users u ON u.id = pt.user_id
+               WHERE pt.status = 'paid'
+                 AND LOWER(TRIM(COALESCE(NULLIF(u.center, ''), 'Remote / Global'))) = LOWER(TRIM(?))`
+            )
+            .get(centerFilter) as { rev: number; txCount: number } | undefined);
     collectedRevenueInr = Number(txSummary?.rev || 0);
     totalInvoices = Number(txSummary?.txCount || 0);
   } catch {
@@ -582,22 +593,33 @@ export async function GET(request: Request) {
   ).c;
   const totalHrContacts = (db.prepare("SELECT COUNT(*) as c FROM hr_contacts").get() as { c: number }).c;
   const recentRuns = db.prepare("SELECT * FROM scheduler_runs ORDER BY id DESC LIMIT 10").all();
-  const recentInboxMessages = db
-    .prepare(
-      `SELECT gm.id, gm.student_id, gm.from_name, gm.from_email, gm.subject, gm.snippet, gm.body_text,
-              gm.category, gm.company, gm.role_title, gm.meeting_link, gm.detected_date, gm.received_at,
-              u.full_name as student_name, u.center as student_center
-       FROM gmail_messages gm
-       JOIN users u ON u.id = gm.student_id
-       ORDER BY gm.received_at DESC, gm.id DESC
-       LIMIT 40`
-    )
-    .all()
-    .filter((m) =>
-      centerFilter === "all"
-        ? true
-        : String(m.student_center || "Paderu").toLowerCase() === centerFilter.toLowerCase()
-    );
+  const recentInboxMessages =
+    centerFilter === "all"
+      ? db
+          .prepare(
+            `SELECT gm.id, gm.student_id, gm.from_name, gm.from_email, gm.subject, gm.snippet, gm.body_text,
+                    gm.category, gm.company, gm.role_title, gm.meeting_link, gm.detected_date, gm.received_at,
+                    u.full_name as student_name,
+                    COALESCE(NULLIF(TRIM(u.center), ''), 'Remote / Global') as student_center
+             FROM gmail_messages gm
+             JOIN users u ON u.id = gm.student_id
+             ORDER BY gm.received_at DESC, gm.id DESC
+             LIMIT 40`
+          )
+          .all()
+      : db
+          .prepare(
+            `SELECT gm.id, gm.student_id, gm.from_name, gm.from_email, gm.subject, gm.snippet, gm.body_text,
+                    gm.category, gm.company, gm.role_title, gm.meeting_link, gm.detected_date, gm.received_at,
+                    u.full_name as student_name,
+                    COALESCE(NULLIF(TRIM(u.center), ''), 'Remote / Global') as student_center
+             FROM gmail_messages gm
+             JOIN users u ON u.id = gm.student_id
+             WHERE LOWER(TRIM(COALESCE(NULLIF(u.center, ''), 'Remote / Global'))) = LOWER(TRIM(?))
+             ORDER BY gm.received_at DESC, gm.id DESC
+             LIMIT 40`
+          )
+          .all(centerFilter);
 
   const avgAtsScore =
     students.length > 0

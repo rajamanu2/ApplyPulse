@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="64" viewBox="0 0 240 64" fill="none">
+  <!-- Briefcase Spark Icon -->
+  <path
+    d="M21 19.5V14C21 10.6863 23.6863 8 27 8H37C40.3137 8 43 10.6863 43 14V19.5H38.5V14C38.5 13.1716 37.8284 12.5 37 12.5H27C26.1716 12.5 25.5 13.1716 25.5 14V19.5H21Z"
+    fill="#1d1d1f"
+  />
+  <path
+    d="M8 26C8 22.134 11.134 19 15 19H49C52.866 19 56 22.134 56 26V26.5L32 36.5L8 26.5V26Z"
+    fill="#1d1d1f"
+  />
+  <path
+    d="M8 29L32 39L56 29V47C56 50.866 52.866 54 49 54H15C11.134 54 8 50.866 8 47V29Z"
+    fill="#4f46e5"
+  />
+  <path
+    d="M35.2 21.5L25.2 36.6H31.1L28.4 50L38.8 34.4H32.9L35.2 21.5Z"
+    fill="#ffffff"
+  />
+  <!-- ApplyPulse Wordmark -->
+  <text
+    x="70"
+    y="42"
+    fill="#1d1d1f"
+    font-family="'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif"
+    font-size="30"
+    font-weight="800"
+    letter-spacing="-0.03em"
+  >ApplyPulse</text>
+</svg>
