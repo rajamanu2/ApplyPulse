@@ -415,6 +415,7 @@ export function StudentPortal({
   const [swarmQueuedExternalCount, setSwarmQueuedExternalCount] = useState<number>(0);
   const [swarmError, setSwarmError] = useState<string | null>(null);
   const [autopilotError, setAutopilotError] = useState<string | null>(null);
+  const [extensionReady, setExtensionReady] = useState(false);
   const [externalApplyQueue, setExternalApplyQueue] = useState<
     Array<{
       applicationId: number;
@@ -1487,6 +1488,59 @@ export function StudentPortal({
     }
   }, [loadData, notify, onRefreshSession]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onExtMessage = async (event: MessageEvent) => {
+      if (event.source !== window || !event.data || event.data.source !== "applypulse-extension") {
+        return;
+      }
+      if (event.data.type === "APPLYPULSE_EXTENSION_READY") {
+        setExtensionReady(true);
+        return;
+      }
+      if (event.data.type === "APPLYPULSE_EXT_CONFIRMED") {
+        const meta = event.data.jobMeta || {};
+        try {
+          if (meta.applicationId > 0) {
+            await fetch("/api/applications", {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                id: Number(meta.applicationId),
+                status: "applied",
+                confirmExternalSubmission: true,
+              }),
+            });
+          } else if (meta.jobId > 0) {
+            await fetch("/api/applications", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                jobId: Number(meta.jobId),
+                status: "applied",
+                confirmExternalSubmission: true,
+              }),
+            });
+          }
+          notify(
+            `✓ Confirmed submission for ${meta.company || "external job"} via ApplyPulse Swarm Extension!`,
+            "success"
+          );
+          await loadData();
+          void backupVaultToBrowser();
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener("message", onExtMessage);
+    window.postMessage(
+      { source: "applypulse-webapp", type: "APPLYPULSE_PING_EXTENSION" },
+      window.location.origin
+    );
+    return () => window.removeEventListener("message", onExtMessage);
+  }, [loadData, notify, backupVaultToBrowser]);
+
   async function handleSyncGmailReplies(forceFullOrEvent: boolean | React.MouseEvent = false) {
     const isGmailConnected = !!(gmailLiveConnected || profile.smtp_verified || profile.google_gmail_connected);
     if (!isGmailConnected) {
@@ -2204,8 +2258,121 @@ export function StudentPortal({
     }
   }
 
+  async function getResumeForExtension(): Promise<{
+    base64: string;
+    filename: string;
+    contentType: string;
+  } | null> {
+    if (!profile.resume_filename) return null;
+    try {
+      const res = await fetch(`/api/student/resume/${user.id}`, { cache: "no-store" });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+        reader.onerror = () => reject(new Error("Read failed"));
+        reader.readAsDataURL(blob);
+      });
+      if (!base64) return null;
+      return {
+        base64,
+        filename: profile.resume_filename,
+        contentType: blob.type || "application/pdf",
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function buildExtensionProfilePayload() {
+    const li = profile.linkedin_profile;
+    return {
+      fullName: li?.fullName || profile.full_name || user.full_name || "",
+      email: profile.email || user.email || "",
+      phone: profile.phone || user.phone || "",
+      location:
+        (profile.preferred_locations && profile.preferred_locations[0]) ||
+        li?.location ||
+        user.center ||
+        "",
+      linkedin: li?.publicUrl || profile.linkedin_url || user.linkedin_url || "",
+      github: "",
+      portfolio: li?.trailheadOrPortfolioUrl || "",
+      college:
+        (li?.education && li.education[0]?.degree) ||
+        profile.college_branch ||
+        user.college_branch ||
+        "",
+      graduationYear: profile.graduation_year || user.graduation_year || "",
+      experience:
+        personaForm.years_of_experience ||
+        profile.years_of_experience ||
+        li?.totalExperience ||
+        profile.experience_level ||
+        "",
+      noticePeriod: personaForm.notice_period || profile.notice_period || "Immediate / 30 Days",
+      headline: profile.headline || li?.headline || "",
+      skills: (profile.skills || []).join(", "),
+      coverLetter: "",
+    };
+  }
+
   async function launchBatchExternalSites(count = 3) {
     const batch = externalApplyQueue.slice(0, count);
+    if (batch.length === 0) return;
+
+    if (extensionReady && typeof window !== "undefined") {
+      const resume = await getResumeForExtension();
+      const extProfile = buildExtensionProfilePayload();
+
+      // Record external_opened on server before launching Swarm tabs
+      for (const item of batch) {
+        try {
+          if (item.applicationId > 0) {
+            await fetch("/api/applications", {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ id: item.applicationId, status: "external_opened" }),
+            });
+          } else if (item.jobId > 0) {
+            await fetch("/api/applications", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ jobId: item.jobId, status: "external_opened" }),
+            });
+          }
+        } catch {
+          // continue
+        }
+      }
+
+      window.postMessage(
+        {
+          source: "applypulse-webapp",
+          type: "APPLYPULSE_SWARM_LAUNCH",
+          requestId: Date.now(),
+          profile: extProfile,
+          resume,
+          jobs: batch,
+        },
+        window.location.origin
+      );
+
+      setExternalApplyQueue((prev) =>
+        prev.filter((q) => !batch.some((b) => b.jobId === q.jobId))
+      );
+      notify(
+        `⚡ Swarm Extension launched ${batch.length} external site(s) — auto-filling forms & attaching ${
+          resume ? resume.filename : "resume"
+        }! Click "✓ Confirm Submitted" in each tab after submitting.`,
+        "success"
+      );
+      await loadData();
+      void backupVaultToBrowser();
+      return;
+    }
+
     for (const item of batch) {
       await launchExternalSiteApply(item);
     }
@@ -6459,15 +6626,28 @@ export function StudentPortal({
                         These external sites don&apos;t publish an HR email — your JD-tailored cover letter &amp; autofill packet are prepared. Click to open the site and paste/autofill directly.
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => void launchBatchExternalSites(3)}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full btn-indigo text-xs font-bold cursor-pointer"
                       >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Launch Top {Math.min(3, externalApplyQueue.length)} Sites
+                        <Zap className="w-3.5 h-3.5" />
+                        {extensionReady
+                          ? `⚡ Swarm Auto-Fill Top ${Math.min(3, externalApplyQueue.length)} Sites`
+                          : `Launch Top ${Math.min(3, externalApplyQueue.length)} Sites`}
                       </button>
+                      {!extensionReady && (
+                        <a
+                          href="/applypulse-chrome-extension.zip"
+                          download="applypulse-chrome-extension.zip"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 hover:bg-emerald-100 text-decoration-none"
+                          title="Unzip and Load Unpacked in chrome://extensions for automatic form fill + resume upload on external job sites"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Swarm Extension (.zip)
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => setExternalApplyQueue([])}

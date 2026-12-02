@@ -453,7 +453,108 @@
     }, 4200);
   }
 
-  function runAutofill(rawProfile) {
+  function attachResumeToFileInputs(rawProfile) {
+    if (!rawProfile || !rawProfile.resumeBase64 || !rawProfile.resumeFilename) return 0;
+    let attached = 0;
+    try {
+      const b64 = rawProfile.resumeBase64.includes(",")
+        ? rawProfile.resumeBase64.split(",")[1]
+        : rawProfile.resumeBase64;
+      const binStr = atob(b64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      const file = new File(
+        [bytes],
+        rawProfile.resumeFilename || "Resume.pdf",
+        { type: rawProfile.resumeContentType || "application/pdf" }
+      );
+      const fileInputs = document.querySelectorAll('input[type="file"]');
+      for (const input of fileInputs) {
+        if (input.disabled) continue;
+        const hint = getFieldHint(input);
+        if (hint && /cover|photo|avatar|image/i.test(hint) && !/resume|cv/i.test(hint)) continue;
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        input.files = dt.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        attached += 1;
+      }
+    } catch {
+      // Ignore DataTransfer restriction on locked inputs
+    }
+    return attached;
+  }
+
+  function renderSwarmFloatingBar(rawProfile, jobMeta, filledCount, resumeAttachedCount) {
+    if (window.top !== window.self) return;
+    const old = document.getElementById("applypulse-swarm-bar");
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+
+    const bar = document.createElement("div");
+    bar.id = "applypulse-swarm-bar";
+    bar.style.cssText = [
+      "position:fixed",
+      "bottom:18px",
+      "right:18px",
+      "z-index:2147483647",
+      "background:#111827",
+      "color:#ffffff",
+      "border:1px solid rgba(99,102,241,0.5)",
+      "border-radius:16px",
+      "padding:12px 14px",
+      "font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif",
+      "font-size:12px",
+      "box-shadow:0 20px 45px -10px rgba(0,0,0,0.45)",
+      "display:flex",
+      "flex-direction:column",
+      "gap:8px",
+      "max-width:340px",
+    ].join(";");
+
+    const title = document.createElement("div");
+    title.style.cssText = "font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;";
+    title.textContent = `⚡ ApplyPulse Swarm · ${(jobMeta && jobMeta.company) || detectAtsPlatform()}`;
+
+    const info = document.createElement("div");
+    info.style.cssText = "color:#d1d5db;font-size:11px;line-height:1.35;";
+    info.textContent = `Auto-filled ${filledCount} field(s)${
+      resumeAttachedCount > 0 ? ` + attached ${rawProfile.resumeFilename || "resume"}` : ""
+    }. Complete any CAPTCHA/questions & click Submit, then confirm below.`;
+
+    const btnRow = document.createElement("div");
+    btnRow.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
+
+    const refillBtn = document.createElement("button");
+    refillBtn.type = "button";
+    refillBtn.textContent = "↻ Re-Fill Form";
+    refillBtn.style.cssText =
+      "background:#374151;color:#fff;border:none;border-radius:8px;padding:6px 10px;font-size:11px;font-weight:600;cursor:pointer;";
+    refillBtn.onclick = () => runAutofill(rawProfile, jobMeta, true);
+
+    const confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.textContent = "✓ Confirm Submitted";
+    confirmBtn.style.cssText =
+      "background:#10b981;color:#fff;border:none;border-radius:8px;padding:6px 10px;font-size:11px;font-weight:700;cursor:pointer;flex:1;";
+    confirmBtn.onclick = () => {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "✓ Confirmed in ApplyPulse";
+      chrome.runtime.sendMessage({
+        type: "APPLYPULSE_EXT_CONFIRMED",
+        jobMeta: jobMeta || {},
+      });
+    };
+
+    btnRow.appendChild(refillBtn);
+    btnRow.appendChild(confirmBtn);
+    bar.appendChild(title);
+    bar.appendChild(info);
+    bar.appendChild(btnRow);
+    document.body.appendChild(bar);
+  }
+
+  function runAutofill(rawProfile, jobMeta, swarmMode) {
     const profile = normalizeProfile(rawProfile);
     const controls = [];
     collectFormControls(document, controls);
@@ -475,14 +576,19 @@
       }
     }
 
+    const resumeAttachedCount = attachResumeToFileInputs(rawProfile);
     const detectedPlatform = detectAtsPlatform();
-    if (filledCount > 0) {
-      showToast(filledCount, detectedPlatform, profile.fullName);
+    if (filledCount > 0 || resumeAttachedCount > 0) {
+      showToast(filledCount + resumeAttachedCount, detectedPlatform, profile.fullName);
+    }
+    if (swarmMode || jobMeta) {
+      renderSwarmFloatingBar(rawProfile, jobMeta, filledCount, resumeAttachedCount);
     }
 
     return {
       ok: true,
       filledCount,
+      resumeAttachedCount,
       detectedPlatform,
       filledFields,
     };
@@ -493,7 +599,11 @@
 
     if (message.type === "APPLYPULSE_AUTOFILL") {
       try {
-        const result = runAutofill(message.profile);
+        const result = runAutofill(
+          message.profile,
+          message.jobMeta || null,
+          Boolean(message.swarmMode)
+        );
         sendResponse(result);
       } catch (err) {
         sendResponse({
