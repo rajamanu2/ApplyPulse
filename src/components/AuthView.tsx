@@ -16,10 +16,20 @@ import {
   Building2,
   Mic,
   Trophy,
+  FileCheck2,
+  Zap,
+  LogIn,
+  Menu,
+  X,
 } from "lucide-react";
 import { RN_CENTERS } from "@/lib/rn-centers";
 import { FullCalendarDatePicker } from "./FullCalendarDatePicker";
 import { SeoLandingSections } from "./SeoLandingSections";
+import {
+  ApplyPulseEmblem,
+  SakugaActionButton,
+  SakugaSparkIcon,
+} from "./SakugaNavEffects";
 
 interface AuthViewProps {
   onSuccess: () => void;
@@ -303,48 +313,50 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
   }
 
   return (
-    <div id="top" className="min-h-screen w-full max-w-[100vw] overflow-x-hidden flex flex-col bg-[#f5f5f7]">
-      {/* Apple Frosted White Bootstrap 5 Navbar */}
-      <nav className="navbar navbar-expand-lg navbar-light navbar-editorial sticky-top py-2">
-        <div className="container-fluid px-4 lg:px-8 w-full">
+    <div id="top" className="min-h-screen w-full max-w-[100vw] overflow-x-clip flex flex-col bg-[#f5f5f7]">
+      {/* Apple Frosted White Bootstrap 5 Navbar + Sakuga VFX Accents */}
+      <nav
+        className="navbar navbar-expand-lg navbar-light navbar-editorial sticky-top py-2 w-100 max-w-full"
+        aria-label="Primary navigation"
+      >
+        <div className="container-fluid px-3 px-sm-4 px-xl-5">
           <a
             href="#top"
-            onClick={(e) => e.preventDefault()}
-            className="navbar-brand d-flex align-items-center gap-2.5 fw-bold text-nowrap text-dark"
+            onClick={(e) => {
+              e.preventDefault();
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+            className="navbar-brand sakuga-brand d-inline-flex align-items-center gap-2 fw-bold text-nowrap text-dark"
           >
-            <span
-              className="d-inline-flex align-items-center justify-content-center rounded-3 text-white p-2"
-              style={{ background: "#1d1d1f" }}
-            >
-              <Briefcase className="w-4 h-4" />
-            </span>
-            <span className="tracking-tight" style={{ fontSize: "1.05rem" }}>
+            <ApplyPulseEmblem />
+            <span className="tracking-tight" style={{ fontSize: "1.06rem" }}>
               ApplyPulse
             </span>
-            <span
-              className="badge rounded-pill fw-semibold ms-1"
-              style={{
-                background: "#eef2ff",
-                color: "#4338ca",
-                fontSize: "0.7rem",
-              }}
-            >
+            <span className="badge rounded-pill fw-semibold sakuga-brand-badge d-none d-xxl-inline-flex align-items-center">
               Students &amp; Working Pros
             </span>
           </a>
 
           <button
-            className="navbar-toggler border-0"
+            className="navbar-toggler d-lg-none d-inline-flex align-items-center justify-content-center"
             type="button"
+            aria-controls="applypulse-main-nav"
             aria-expanded={navOpen}
             aria-label="Toggle navigation"
             onClick={() => setNavOpen((v) => !v)}
           >
-            <span className="navbar-toggler-icon" />
+            {navOpen ? (
+              <X className="w-4 h-4 text-[#1d1d1f]" />
+            ) : (
+              <Menu className="w-4 h-4 text-[#1d1d1f]" />
+            )}
           </button>
 
-          <div className={`collapse navbar-collapse ${navOpen ? "show" : ""}`}>
-            <ul className="navbar-nav me-auto mb-2 mb-lg-0 ms-lg-4 align-items-lg-center gap-1">
+          <div
+            id="applypulse-main-nav"
+            className={`collapse navbar-collapse ${navOpen ? "show" : ""}`}
+          >
+            <ul className="navbar-nav mx-lg-auto mb-3 mb-lg-0 pt-3 pt-lg-0 align-items-lg-center gap-1 gap-xl-2">
               <li className="nav-item">
                 <button
                   type="button"
@@ -353,15 +365,18 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
                     setCandidateTrack("student_passout");
                     setNavOpen(false);
                   }}
-                  className={`nav-link text-nowrap ${
+                  className={`nav-link sakuga-nav-link d-inline-flex align-items-center gap-1.5 text-nowrap ${
                     mode === "register" && candidateTrack === "student_passout"
-                      ? "active fw-semibold text-dark"
-                      : "text-secondary"
+                      ? "active"
+                      : ""
                   }`}
                 >
-                  🎓 Passout Students (₹0 Full Access)
+                  <GraduationCap className="w-4 h-4 sakuga-nav-icon" />
+                  <span>Passout Students</span>
+                  <span className="badge rounded-pill sakuga-free-pill">₹0</span>
                 </button>
               </li>
+
               <li className="nav-item">
                 <button
                   type="button"
@@ -370,71 +385,73 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
                     setCandidateTrack("working_professional");
                     setNavOpen(false);
                   }}
-                  className={`nav-link text-nowrap ${
+                  className={`nav-link sakuga-nav-link d-inline-flex align-items-center gap-1.5 text-nowrap ${
                     mode === "register" &&
                     candidateTrack === "working_professional"
-                      ? "active fw-semibold text-dark"
-                      : "text-secondary"
+                      ? "active"
+                      : ""
                   }`}
                 >
-                  💼 Working Professionals
+                  <Briefcase className="w-4 h-4 sakuga-nav-icon" />
+                  <span className="d-none d-xl-inline">Working Professionals</span>
+                  <span className="d-inline d-xl-none">Working Pros</span>
                 </button>
               </li>
+
+              <li className="d-none d-lg-flex align-items-center" aria-hidden="true">
+                <span className="sakuga-nav-divider" />
+              </li>
+
               <li className="nav-item">
                 <Link
                   href="/free-ats-resume-checker"
-                  className="nav-link text-nowrap text-indigo-700 fw-semibold"
+                  onClick={() => setNavOpen(false)}
+                  className="nav-link sakuga-nav-link sakuga-nav-featured d-inline-flex align-items-center gap-1.5 text-nowrap"
                 >
-                  Free ATS Checker
+                  <FileCheck2 className="w-4 h-4 sakuga-nav-icon" />
+                  <span>Free ATS Checker</span>
+                  <SakugaSparkIcon color="#6366f1" />
                 </Link>
               </li>
+
               <li className="nav-item">
                 <Link
                   href="/vs/fastapply"
-                  className="nav-link text-nowrap text-secondary"
+                  onClick={() => setNavOpen(false)}
+                  className="nav-link sakuga-nav-link d-inline-flex align-items-center gap-1.5 text-nowrap"
                 >
-                  vs FastApply
+                  <Zap className="w-4 h-4 sakuga-nav-icon" />
+                  <span>vs FastApply</span>
                 </Link>
-              </li>
-              <li className="nav-item">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode("login");
-                    setNavOpen(false);
-                  }}
-                  className={`nav-link text-nowrap ${
-                    mode === "login"
-                      ? "active fw-semibold text-dark"
-                      : "text-secondary"
-                  }`}
-                >
-                  Candidate &amp; Admin Sign In
-                </button>
               </li>
             </ul>
 
-            <div className="d-flex align-items-center gap-2">
+            <div className="d-flex flex-wrap align-items-center gap-2 pt-2 pt-lg-0 pb-2 pb-lg-0 ms-lg-2">
               <button
                 type="button"
+                title="Candidate & Admin Sign In"
                 onClick={() => {
                   setMode("login");
                   setNavOpen(false);
                 }}
-                className="btn btn-sm btn-outline-dark rounded-pill px-3.5 fw-semibold text-nowrap"
+                className={`btn btn-sm btn-outline-dark sakuga-btn-outline rounded-pill fw-semibold d-inline-flex align-items-center gap-1.5 text-nowrap ${
+                  mode === "login" ? "active" : ""
+                }`}
               >
-                Sign In
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign In</span>
               </button>
-              <button
-                type="button"
+
+              <SakugaActionButton
                 onClick={() => {
                   setMode("register");
                   setNavOpen(false);
                 }}
-                className="btn btn-sm btn-dark rounded-pill px-3.5 fw-semibold text-nowrap"
+                variant="dark"
               >
-                Get Started
-              </button>
+                <span>Get Started</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </SakugaActionButton>
             </div>
           </div>
         </div>

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { getDb } from "./db";
+import { getDb, VERIFIED_SUBMITTED_SQL, verifiedSubmittedSql } from "./db";
 import { publishRealtimeEvent } from "./realtime-bus";
 import { RN_CENTERS } from "./rn-centers";
 
@@ -387,7 +387,7 @@ export function getUserSubscription(userId: number): UserSubscriptionStatus {
     .prepare(
       `SELECT user_id, plan_id, status, price_inr, job_apply_limit, hr_outreach_limit,
               started_at, expires_at, auto_renew, payment_method, last_transaction_ref,
-              CASE WHEN expires_at < datetime('now') THEN 1 ELSE 0 END as is_expired,
+              CASE WHEN datetime(expires_at) < datetime('now') THEN 1 ELSE 0 END as is_expired,
               (julianday(expires_at) - julianday('now')) as days_left_raw
        FROM subscriptions
        WHERE user_id = ?`
@@ -450,9 +450,13 @@ export function getUserSubscription(userId: number): UserSubscriptionStatus {
          FROM applications
          WHERE student_id = ?
            AND hr_contact_id IS NULL
-           AND applied_at >= ?`
+           AND ${VERIFIED_SUBMITTED_SQL}
+           AND (
+             datetime(?) IS NULL
+             OR datetime(applied_at) >= datetime(?)
+           )`
       )
-      .get(userId, startedAt) as { c: number } | undefined;
+      .get(userId, startedAt, startedAt) as { c: number } | undefined;
 
     const hrRow = db
       .prepare(
@@ -460,9 +464,13 @@ export function getUserSubscription(userId: number): UserSubscriptionStatus {
          FROM applications
          WHERE student_id = ?
            AND hr_contact_id IS NOT NULL
-           AND applied_at >= ?`
+           AND ${VERIFIED_SUBMITTED_SQL}
+           AND (
+             datetime(?) IS NULL
+             OR datetime(applied_at) >= datetime(?)
+           )`
       )
-      .get(userId, startedAt) as { c: number } | undefined;
+      .get(userId, startedAt, startedAt) as { c: number } | undefined;
 
     const jobsAppliedInCycle = Number(jobsRow?.c || 0);
     const hrSentInCycle = Number(hrRow?.c || 0);
@@ -520,15 +528,16 @@ export function getUserSubscription(userId: number): UserSubscriptionStatus {
          started_at, expires_at, auto_renew, payment_method, last_transaction_ref, updated_at
        ) VALUES (
          ?, 'free_trial', 'active', 0, ?, ?,
-         datetime('now'), datetime('now', '+30 days'), 1, 'Trial', '', datetime('now')
+         COALESCE((SELECT created_at FROM users WHERE id = ?), datetime('now')),
+         datetime('now', '+30 days'), 1, 'Trial', '', datetime('now')
        )`
-    ).run(userId, defaultPlan.jobApplyLimit, defaultPlan.hrOutreachLimit);
+    ).run(userId, defaultPlan.jobApplyLimit, defaultPlan.hrOutreachLimit, userId);
 
     row = db
       .prepare(
         `SELECT user_id, plan_id, status, price_inr, job_apply_limit, hr_outreach_limit,
                 started_at, expires_at, auto_renew, payment_method, last_transaction_ref,
-                CASE WHEN expires_at < datetime('now') THEN 1 ELSE 0 END as is_expired,
+                CASE WHEN datetime(expires_at) < datetime('now') THEN 1 ELSE 0 END as is_expired,
                 (julianday(expires_at) - julianday('now')) as days_left_raw
          FROM subscriptions
          WHERE user_id = ?`
@@ -558,8 +567,9 @@ export function getUserSubscription(userId: number): UserSubscriptionStatus {
   const effectivePlanId: PlanTierId = isExpired ? "free_trial" : storedPlanId;
   const plan = SUBSCRIPTION_PLANS[effectivePlanId];
 
+  const cycleStartedAt = row?.started_at?.trim() || null;
   const startedAt =
-    row?.started_at ||
+    cycleStartedAt ||
     ((db.prepare("SELECT datetime('now') as now_ts").get() as { now_ts: string }).now_ts);
   const expiresAt =
     row?.expires_at ||
@@ -575,9 +585,13 @@ export function getUserSubscription(userId: number): UserSubscriptionStatus {
        FROM applications
        WHERE student_id = ?
          AND hr_contact_id IS NULL
-         AND applied_at >= ?`
+         AND ${VERIFIED_SUBMITTED_SQL}
+         AND (
+           datetime(?) IS NULL
+           OR datetime(applied_at) >= datetime(?)
+         )`
     )
-    .get(userId, startedAt) as { c: number } | undefined;
+    .get(userId, cycleStartedAt, cycleStartedAt) as { c: number } | undefined;
 
   const hrRow = db
     .prepare(
@@ -585,9 +599,13 @@ export function getUserSubscription(userId: number): UserSubscriptionStatus {
        FROM applications
        WHERE student_id = ?
          AND hr_contact_id IS NOT NULL
-         AND applied_at >= ?`
+         AND ${VERIFIED_SUBMITTED_SQL}
+         AND (
+           datetime(?) IS NULL
+           OR datetime(applied_at) >= datetime(?)
+         )`
     )
-    .get(userId, startedAt) as { c: number } | undefined;
+    .get(userId, cycleStartedAt, cycleStartedAt) as { c: number } | undefined;
 
   const jobsAppliedInCycle = Number(jobsRow?.c || 0);
   const hrSentInCycle = Number(hrRow?.c || 0);
@@ -1169,13 +1187,25 @@ export function getAdminSubscriptionMetrics(): AdminSubscriptionMetrics {
               ${trackSelectSql},
               COALESCE(p.experience_level, '') as experience_level,
               s.plan_id, s.status, s.price_inr, s.started_at, s.expires_at, s.payment_method,
-              CASE WHEN s.expires_at IS NOT NULL AND s.expires_at < datetime('now') THEN 1 ELSE 0 END as is_expired,
+              CASE WHEN s.expires_at IS NOT NULL AND TRIM(s.expires_at) != '' AND datetime(s.expires_at) < datetime('now') THEN 1 ELSE 0 END as is_expired,
               (SELECT COUNT(*) FROM applications a
                WHERE a.student_id = u.id AND a.hr_contact_id IS NULL
-                 AND (s.started_at IS NULL OR a.applied_at >= s.started_at)) as jobs_in_cycle,
+                 AND ${verifiedSubmittedSql("a")}
+                 AND (
+                   s.started_at IS NULL
+                   OR TRIM(s.started_at) = ''
+                   OR datetime(s.started_at) IS NULL
+                   OR datetime(a.applied_at) >= datetime(s.started_at)
+                 )) as jobs_in_cycle,
               (SELECT COUNT(*) FROM applications a
                WHERE a.student_id = u.id AND a.hr_contact_id IS NOT NULL
-                 AND (s.started_at IS NULL OR a.applied_at >= s.started_at)) as hr_in_cycle
+                 AND ${verifiedSubmittedSql("a")}
+                 AND (
+                   s.started_at IS NULL
+                   OR TRIM(s.started_at) = ''
+                   OR datetime(s.started_at) IS NULL
+                   OR datetime(a.applied_at) >= datetime(s.started_at)
+                 )) as hr_in_cycle
        FROM users u
        LEFT JOIN student_profiles p ON p.user_id = u.id
        LEFT JOIN subscriptions s ON s.user_id = u.id

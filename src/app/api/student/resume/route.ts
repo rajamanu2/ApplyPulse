@@ -33,6 +33,13 @@ export async function POST(request: Request) {
       );
     }
 
+    if (file.size <= 0) {
+      return NextResponse.json(
+        { error: "Uploaded resume file is empty (0 bytes). Please upload a valid PDF, DOCX, or TXT file." },
+        { status: 400 }
+      );
+    }
+
     const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
     if (file.size > MAX_BYTES) {
       return NextResponse.json(
@@ -51,6 +58,12 @@ export async function POST(request: Request) {
 
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
+    if (buffer.byteLength <= 0) {
+      return NextResponse.json(
+        { error: "Uploaded resume file is empty (0 bytes). Please upload a valid PDF, DOCX, or TXT file." },
+        { status: 400 }
+      );
+    }
 
     // Persist actual resume file to disk so it can be attached to real HR emails & downloaded by Admin
     if (!fs.existsSync(RESUMES_DIR)) {

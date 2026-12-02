@@ -7,7 +7,7 @@ import {
 } from "@/lib/job-engine";
 import { generateTailoredCoverLetter } from "@/lib/cover-letter-engine";
 import { sendHrEmail } from "@/lib/email-service";
-import { resolveCandidateResumeAttachment } from "@/lib/pdf-resume-builder";
+import { resolveRequiredResumeAttachment } from "@/lib/pdf-resume-builder";
 import { checkQuotaForStudent, getUserSubscription } from "@/lib/subscriptions";
 import { publishRealtimeEvent } from "@/lib/realtime-bus";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
@@ -28,15 +28,62 @@ export async function POST(request: Request) {
       customBody?: string;
     };
 
-    const contactIds =
-      Array.isArray(body.contactIds) && body.contactIds.length > 0
-        ? body.contactIds.map(Number).filter((id) => Number.isFinite(id) && id > 0)
-        : body.contactId
-          ? [Number(body.contactId)]
-          : [];
+    let contactIds: number[] = [];
+    if (Array.isArray(body.contactIds) && body.contactIds.length > 0) {
+      contactIds = Array.from(
+        new Set(body.contactIds.map(Number).filter((id) => Number.isFinite(id) && id > 0))
+      );
+      if (contactIds.length === 0) {
+        return NextResponse.json(
+          { ok: false, error: "Valid contactId is required." },
+          { status: 400 }
+        );
+      }
+    } else if (body.contactId !== undefined && body.contactId !== null) {
+      const numericId = Number(body.contactId);
+      if (!Number.isFinite(numericId) || numericId <= 0) {
+        return NextResponse.json(
+          { ok: false, error: "Valid contactId is required." },
+          { status: 400 }
+        );
+      }
+      contactIds = [numericId];
+    }
 
     if (contactIds.length === 0) {
       return NextResponse.json({ error: "contactId is required" }, { status: 400 });
+    }
+
+    const profile = getStudentProfileById(user.id, true);
+    if (!profile) {
+      return NextResponse.json({ error: "Student profile not found" }, { status: 404 });
+    }
+
+    const resumeRes = resolveRequiredResumeAttachment(user.id, profile, user);
+    if (!resumeRes.ok) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "RESUME_REQUIRED",
+          error: resumeRes.error,
+        },
+        { status: 400 }
+      );
+    }
+
+    const smtpReady = Boolean(profile.smtp_verified && profile.smtp_user && profile.smtp_pass);
+    const oauthReady = Boolean(profile.google_gmail_connected);
+    if (!smtpReady && !oauthReady) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "EMAIL_NOT_CONNECTED",
+          requiresGmailConnect: true,
+          error:
+            "No email account connected. Connect your Gmail via 1-Click Google OAuth or App Password before sending.",
+        },
+        { status: 400 }
+      );
     }
 
     const quota = checkQuotaForStudent(user.id, "hr", contactIds.length);
@@ -61,24 +108,22 @@ export async function POST(request: Request) {
       ? contactIds
       : contactIds.slice(0, Math.max(0, Number(quota.allowedCount || 0)));
 
-    const profile = getStudentProfileById(user.id, true);
-    if (!profile) {
-      return NextResponse.json({ error: "Student profile not found" }, { status: 404 });
-    }
-
-    const resumeAttachment = resolveCandidateResumeAttachment(user.id, profile, user);
-
     const db = getDb();
     const resolvedName = profile.linkedin_profile?.fullName?.trim() || profile.full_name;
 
     let sentCount = 0;
-    let lastMode = "smtp";
+    let lastMode = "";
     let lastInfo = "";
-    const smtpReady = Boolean(profile.smtp_verified && profile.smtp_user && profile.smtp_pass);
+    const failures: Array<{
+      contactId: number;
+      company: string;
+      email: string;
+      error: string;
+    }> = [];
 
     for (let idx = 0; idx < permittedIds.length; idx++) {
-      if (idx > 0 && smtpReady && lastMode !== "portal_tracked") {
-        // Polite 150ms pacing between real live SMTP sends so Gmail never flags rapid bursts
+      if (idx > 0 && (smtpReady || oauthReady)) {
+        // Polite 150ms pacing between real live sends so Gmail never flags rapid bursts
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
 
@@ -130,53 +175,78 @@ export async function POST(request: Request) {
         body: emailBody,
         replyTo: profile.email,
         studentName: resolvedName,
-        resumePath: profile.resume_path,
-        resumeFilename: resumeAttachment.filename || profile.resume_filename,
-        resumeBuffer: resumeAttachment.bytes,
-        resumeContentType: resumeAttachment.contentType,
-        studentSmtp: {
-          host: profile.smtp_host,
-          port: profile.smtp_port,
-          user: profile.smtp_user,
-          pass: profile.smtp_pass,
-        },
+        resumePath: resumeRes.source === "disk" ? resumeRes.path : undefined,
+        resumeFilename: resumeRes.filename,
+        resumeBuffer: resumeRes.bytes,
+        resumeContentType: resumeRes.contentType,
+        studentSmtp: smtpReady
+          ? {
+              host: profile.smtp_host,
+              port: profile.smtp_port,
+              user: profile.smtp_user,
+              pass: profile.smtp_pass,
+            }
+          : undefined,
+        googleOAuthUserId: oauthReady ? profile.user_id : undefined,
+        requireAttachment: true,
       });
 
-      const deliveryNote = mailRes.success
-        ? mailRes.info
-        : "Application & tailored Resume+LinkedIn cover letter logged in ApplyPulse (add 16-char Gmail App Password in HR Replies & Gmail anytime for live SMTP delivery)";
-      const effectiveMode = mailRes.success ? mailRes.mode : "portal_tracked";
-      const effectiveInfo = mailRes.success
-        ? mailRes.info
-        : "Tailored HR outreach logged & tracked in ApplyPulse (connect Gmail App Password anytime for live SMTP dispatch)";
+      if (!mailRes.success) {
+        failures.push({
+          contactId: contact.id,
+          company: contact.company,
+          email: contact.primary_email,
+          error: mailRes.info,
+        });
+        continue;
+      }
+
+      const deliveryNote = mailRes.info;
+      const emailMessageId = mailRes.messageId || "";
 
       const existingRow = db
-        .prepare("SELECT id FROM applications WHERE student_id = ? AND hr_contact_id = ?")
-        .get(user.id, contact.id) as { id?: number } | undefined;
+        .prepare(
+          "SELECT id, status, verified_submission FROM applications WHERE student_id = ? AND hr_contact_id = ? ORDER BY id DESC LIMIT 1"
+        )
+        .get(user.id, contact.id) as
+        | { id?: number; status?: string; verified_submission?: number }
+        | undefined;
 
       if (existingRow?.id) {
+        const progressedStatuses = new Set(["replied", "interview", "offer", "placed"]);
+        const isProgressedVerified =
+          Number(existingRow.verified_submission || 0) === 1 &&
+          typeof existingRow.status === "string" &&
+          progressedStatuses.has(existingRow.status);
+        const nextStatus = isProgressedVerified ? existingRow.status! : "applied";
+
         db.prepare(
           `UPDATE applications
-           SET status = 'applied',
+           SET status = ?,
+               verified_submission = 1,
+               email_message_id = ?,
                cover_letter = ?,
                email_subject = ?,
                matched_skills_json = ?,
                delivery_note = ?,
-               applied_at = datetime('now'),
+               applied_at = CASE WHEN ? = 1 THEN applied_at ELSE datetime('now') END,
                updated_at = datetime('now')
            WHERE id = ?`
         ).run(
+          nextStatus,
+          emailMessageId,
           emailBody,
           subject,
           JSON.stringify(alignedSkills),
           deliveryNote,
+          isProgressedVerified ? 1 : 0,
           Number(existingRow.id)
         );
       } else {
         db.prepare(
           `INSERT INTO applications
-            (student_id, job_id, hr_contact_id, company, role_title, channel, match_score, matched_skills_json, cover_letter, email_subject, status, apply_url, recipient_email, delivery_note)
-           VALUES (?, NULL, ?, ?, ?, 'hr_email', ?, ?, ?, ?, 'applied', ?, ?, ?)`
+            (student_id, job_id, hr_contact_id, company, role_title, channel, match_score, matched_skills_json, cover_letter, email_subject, status, verified_submission, email_message_id, apply_url, recipient_email, delivery_note)
+           VALUES (?, NULL, ?, ?, ?, 'hr_email', ?, ?, ?, ?, 'applied', 1, ?, ?, ?, ?)`
         ).run(
           user.id,
           contact.id,
@@ -186,6 +256,7 @@ export async function POST(request: Request) {
           JSON.stringify(alignedSkills),
           emailBody,
           subject,
+          emailMessageId,
           contact.careers_url,
           contact.primary_email,
           deliveryNote
@@ -193,8 +264,22 @@ export async function POST(request: Request) {
       }
 
       sentCount++;
-      lastMode = effectiveMode;
-      lastInfo = effectiveInfo;
+      lastMode = mailRes.mode;
+      lastInfo = mailRes.info;
+    }
+
+    if (sentCount === 0) {
+      const primaryError = failures[0]?.error || "Failed to send HR email.";
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "SEND_FAILED",
+          error: primaryError,
+          sentCount: 0,
+          failures,
+        },
+        { status: 502 }
+      );
     }
 
     const partialQuotaReached = permittedIds.length < contactIds.length;
@@ -219,6 +304,7 @@ export async function POST(request: Request) {
       info: lastInfo,
       status: "applied",
       sentCount,
+      failures,
       quotaReached: partialQuotaReached,
       suggestedUpgrade: partialQuotaReached
         ? quota.suggestedUpgrade

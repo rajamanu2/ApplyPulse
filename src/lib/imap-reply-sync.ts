@@ -1,13 +1,12 @@
 import crypto from "node:crypto";
 import { ImapFlow } from "imapflow";
-import { getDb } from "./db";
+import { getDb, VERIFIED_SUBMITTED_SQL } from "./db";
 import {
   getStudentProfileById,
   safeJsonArray,
   scoreJobForStudent,
   type StudentProfileData,
 } from "./job-engine";
-import { inferJobCategory } from "./rn-centers";
 import { publishRealtimeEvent, RealtimePayload } from "./realtime-bus";
 
 const GENERIC_DOMAINS = new Set([
@@ -499,7 +498,7 @@ function buildApplicationCandidate(row: Record<string, unknown>): TrackedApplica
     recipient_email: String(row.recipient_email || ""),
     channel: String(row.channel || "portal"),
     match_score: Number(row.match_score || 80),
-    status: String(row.status || "submitted"),
+    status: String(row.status || "applied"),
     hr_replied: Boolean(row.hr_replied),
     brandRoot,
     compactBrand,
@@ -515,6 +514,7 @@ function loadStudentApplicationsForMatching(studentId: number): TrackedApplicati
       `SELECT id, company, role_title, recipient_email, channel, match_score, status, hr_replied
        FROM applications
        WHERE student_id = ?
+         AND ${VERIFIED_SUBMITTED_SQL}
        ORDER BY id DESC LIMIT 5000`
     )
     .all(studentId) as Record<string, unknown>[];
@@ -1360,7 +1360,7 @@ export function cleanupFalsePositiveGmailData(studentId: number): GmailCleanupSu
           .prepare(
             `UPDATE applications
              SET hr_replied = 0,
-                 status = CASE WHEN status IN ('replied', 'interview') THEN 'submitted' ELSE status END,
+                 status = CASE WHEN status IN ('replied', 'interview') THEN CASE WHEN verified_submission = 1 THEN 'applied' ELSE 'queued' END ELSE status END,
                  interview_round = CASE WHEN interview_round IN ('HR Screening', 'HR Screening Reply', 'Interview Scheduled', 'HR / Technical Interview') THEN '' ELSE interview_round END,
                  reply_summary = '',
                  reply_received_at = '',
@@ -1572,63 +1572,8 @@ function processSingleIncomingEmailIntoDb(params: {
   let newReply = false;
   let interviewDetected = false;
 
-  // 5. Auto-create application row in Tracker ONLY for high-confidence offer/interview/assessment
-  //    when no tracked application exists — NEVER inflate TOTAL TRACKED / APPLIED from generic or unapplied emails!
-  if (!matchApp && ["offer", "interview", "assessment"].includes(category)) {
-    const autoStatus =
-      category === "offer"
-        ? "offer"
-        : "interview";
-    const autoRound =
-      category === "offer"
-        ? "Offer / Selected"
-        : category === "assessment"
-          ? "Online Assessment"
-          : "HR / Technical Interview";
-    const jobCat = inferJobCategory(roleTitle, companyName);
-
-    const insertApp = db
-      .prepare(
-        `INSERT INTO applications
-          (student_id, company, role_title, channel, match_score, status, recipient_email, delivery_note, hr_replied, reply_summary, reply_received_at, interview_round, interview_date, interview_mode, meeting_link, job_category, applied_at, updated_at)
-         VALUES (?, ?, ?, 'gmail_sync', 88, ?, ?, 'Auto-detected from Gmail Inbox', 1, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
-      )
-      .run(
-        studentId,
-        companyName,
-        roleTitle,
-        autoStatus,
-        fromAddr || `hr@${normalizeCompanyBrandRoot(companyName).replace(/\s+/g, "") || "company"}.com`,
-        summary.slice(0, 260),
-        msgDate,
-        autoRound,
-        detectedSchedule,
-        meeting.mode,
-        meeting.link,
-        jobCat,
-        msgDate
-      );
-
-    const newAppId = Number(insertApp.lastInsertRowid);
-    matchApp = buildApplicationCandidate({
-      id: newAppId,
-      company: companyName,
-      role_title: roleTitle,
-      recipient_email: fromAddr,
-      channel: "gmail_sync",
-      match_score: 88,
-      status: autoStatus,
-      hr_replied: 1,
-    });
-    apps.unshift(matchApp);
-    newReply = true;
-    if (autoStatus === "interview" || autoStatus === "offer") {
-      interviewDetected = true;
-    }
-    if (!matchedCompanies.includes(companyName)) {
-      matchedCompanies.push(companyName);
-    }
-  } else if (matchApp && category !== "application_update") {
+  // 5. Upgrade existing verified tracked application if matched — NEVER fabricate unverified application rows from incoming mail!
+  if (matchApp && category !== "application_update") {
     // Upgrade existing tracked application among the 830+ applied jobs!
     const nextStatus =
       matchApp.status === "placed"
@@ -1692,6 +1637,14 @@ function processSingleIncomingEmailIntoDb(params: {
       if (!matchedCompanies.includes(matchApp.company)) {
         matchedCompanies.push(matchApp.company);
       }
+    }
+  } else if (!matchApp && category !== "application_update") {
+    newReply = true;
+    if (category === "offer" || category === "interview" || category === "assessment") {
+      interviewDetected = true;
+    }
+    if (!matchedCompanies.includes(companyName)) {
+      matchedCompanies.push(companyName);
     }
   }
 
@@ -2766,7 +2719,7 @@ export function simulateRealtimeHrReply(
   ok: boolean;
   scenario: "interview" | "offer" | "assessment" | "hr_reply";
   messageId: number;
-  applicationId: number;
+  applicationId: number | null;
   company: string;
   roleTitle: string;
   subject: string;
@@ -2778,12 +2731,13 @@ export function simulateRealtimeHrReply(
   const studentName = profile?.full_name || "Candidate";
   const offerComp = resolveProfileOfferCtc(profile);
 
-  // Pull strictly from THIS student's own applications, ranked by live relevance to their profile & un-replied status
+  // Pull strictly from THIS student's own VERIFIED submitted applications
   const rawCandidateApps = db
     .prepare(
       `SELECT id, company, role_title, recipient_email, match_score, hr_replied
        FROM applications
        WHERE student_id = ?
+         AND ${VERIFIED_SUBMITTED_SQL}
        ORDER BY match_score DESC, id DESC
        LIMIT 5000`
     )
@@ -2941,9 +2895,9 @@ export function simulateRealtimeHrReply(
   const snippet = bodyText.replace(/\s+/g, " ").trim().slice(0, 200);
   const replySummary = `${fromName}: "${subject.slice(0, 110)}" — ${snippet.slice(0, 110)}`;
 
-  let applicationId = chosenApp ? Number(chosenApp.id) : 0;
+  const applicationId: number | null = chosenApp ? Number(chosenApp.id) : null;
 
-  if (applicationId > 0) {
+  if (applicationId !== null && applicationId > 0) {
     db.prepare(
       `UPDATE applications
        SET hr_replied = 1,
@@ -2973,33 +2927,6 @@ export function simulateRealtimeHrReply(
       applicationId,
       studentId
     );
-  } else {
-    const jobCat = inferJobCategory(roleTitle, company);
-    const insApp = db
-      .prepare(
-        `INSERT INTO applications
-          (student_id, job_id, company, role_title, channel, match_score, status, recipient_email, delivery_note, hr_replied, reply_summary, reply_received_at, interview_round, interview_date, interview_mode, meeting_link, placed_ctc, job_category, applied_at, updated_at)
-         VALUES (?, ?, ?, ?, 'gmail_sync', ?, ?, ?, 'Real-Time Gmail HR Reply Sync', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
-      )
-      .run(
-        studentId,
-        matchedOpenJob?.jobId ?? null,
-        company,
-        roleTitle,
-        matchedOpenJob?.matchScore ?? 85,
-        appStatus,
-        fromEmail,
-        replySummary.slice(0, 260),
-        nowIso,
-        interviewRound,
-        detectedDate,
-        interviewMode,
-        meetingLink,
-        placedCtc,
-        jobCat,
-        nowIso
-      );
-    applicationId = Number(insApp.lastInsertRowid);
   }
 
   const uniqueMsgUid = `sim-gmail-${scenario}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;

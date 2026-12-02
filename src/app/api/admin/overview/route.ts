@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb } from "@/lib/db";
+import { getDb, SUBMITTED_STATUSES_SET, verifiedSubmittedSql } from "@/lib/db";
 import { safeJsonArray } from "@/lib/job-engine";
 import { inferJobCategory, RN_CENTERS } from "@/lib/rn-centers";
 import {
@@ -147,7 +147,7 @@ export async function GET(request: Request) {
       .prepare(
         `SELECT user_id, plan_id, status, price_inr, expires_at
          FROM subscriptions
-         WHERE status = 'active' AND (expires_at = '' OR expires_at >= datetime('now'))`
+         WHERE status = 'active' AND (expires_at IS NULL OR TRIM(expires_at) = '' OR datetime(expires_at) >= datetime('now'))`
       )
       .all() as {
       user_id: number;
@@ -280,10 +280,10 @@ export async function GET(request: Request) {
               p.headline, p.resume_filename, p.resume_path, p.skills_json, p.target_roles_json,
               p.auto_apply_enabled, p.daily_limit, p.smtp_verified, p.linkedin_profile_json,
               (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id) as total_apps,
-              (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id AND a.status IN ('applied', 'replied', 'interview', 'offer', 'placed')) as submitted_apps,
-              (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id AND (a.hr_replied = 1 OR a.status IN ('replied', 'interview', 'offer', 'placed'))) as replies,
-              (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id AND (a.status IN ('interview', 'offer', 'placed') OR a.interview_round != '')) as interviews,
-              (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id AND a.status IN ('offer', 'placed')) as offers
+              (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id AND ${verifiedSubmittedSql("a")}) as submitted_apps,
+              (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id AND (a.hr_replied = 1 OR a.status IN ('replied', 'interview', 'offer', 'placed')) AND ${verifiedSubmittedSql("a")}) as replies,
+              (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id AND (a.status IN ('interview', 'offer', 'placed') OR a.interview_round != '') AND ${verifiedSubmittedSql("a")}) as interviews,
+              (SELECT COUNT(*) FROM applications a WHERE a.student_id = u.id AND a.status IN ('offer', 'placed') AND ${verifiedSubmittedSql("a")}) as offers
        FROM users u
        LEFT JOIN student_profiles p ON p.user_id = u.id
        WHERE u.role = 'student'
@@ -404,10 +404,16 @@ export async function GET(request: Request) {
       channel: String(r.channel),
       match_score: Number(r.match_score || 0),
       status: String(r.status),
+      verified_submission: Boolean(r.verified_submission),
+      email_message_id: String(r.email_message_id || ""),
+      external_confirmed_at: String(r.external_confirmed_at || ""),
+      opened_at: String(r.opened_at || ""),
       delivery_note: String(r.delivery_note || ""),
       hr_replied:
-        Boolean(r.hr_replied) ||
-        ["replied", "interview", "offer", "placed"].includes(String(r.status)),
+        Boolean(r.verified_submission) &&
+        SUBMITTED_STATUSES_SET.has(String(r.status)) &&
+        (Boolean(r.hr_replied) ||
+          ["replied", "interview", "offer", "placed"].includes(String(r.status))),
       reply_summary: String(r.reply_summary || ""),
       reply_received_at: String(r.reply_received_at || ""),
       interview_round: String(r.interview_round || ""),
@@ -468,19 +474,24 @@ export async function GET(request: Request) {
     }
   }
 
+  const isVerifiedSubmittedApp = (a: (typeof allApps)[number]) =>
+    a.verified_submission && SUBMITTED_STATUSES_SET.has(a.status);
+
   for (const a of allApps) {
     const entry = getOrCreateCenterEntry(a.student_center);
-    entry.applications += 1;
-    if (a.hr_replied) entry.replies += 1;
-    if (["interview", "offer", "placed"].includes(a.status) || a.interview_round) {
-      entry.interviews += 1;
-    }
-    if (a.status === "placed" || a.status === "offer") {
-      entry.placed += 1;
-      const d = daysBetween(a.applied_at, a.placed_at);
-      if (d !== null) {
-        entry.placeDaysSum += d;
-        entry.placeDaysCount += 1;
+    if (isVerifiedSubmittedApp(a)) {
+      entry.applications += 1;
+      if (a.hr_replied) entry.replies += 1;
+      if (["interview", "offer", "placed"].includes(a.status) || a.interview_round) {
+        entry.interviews += 1;
+      }
+      if (a.status === "placed" || a.status === "offer") {
+        entry.placed += 1;
+        const d = daysBetween(a.applied_at, a.placed_at);
+        if (d !== null) {
+          entry.placeDaysSum += d;
+          entry.placeDaysCount += 1;
+        }
       }
     }
   }
@@ -522,23 +533,31 @@ export async function GET(request: Request) {
       catMap.set(cat, { category: cat, applications: 0, replies: 0, interviews: 0, placed: 0 });
     }
     const entry = catMap.get(cat)!;
-    entry.applications += 1;
-    if (a.hr_replied) entry.replies += 1;
-    if (["interview", "offer", "placed"].includes(a.status) || a.interview_round) {
-      entry.interviews += 1;
+    if (isVerifiedSubmittedApp(a)) {
+      entry.applications += 1;
+      if (a.hr_replied) entry.replies += 1;
+      if (["interview", "offer", "placed"].includes(a.status) || a.interview_round) {
+        entry.interviews += 1;
+      }
+      if (a.status === "placed" || a.status === "offer") entry.placed += 1;
     }
-    if (a.status === "placed" || a.status === "offer") entry.placed += 1;
   }
   const jobCategoryStats = Array.from(catMap.values()).sort(
     (a, b) => b.applications - a.applications
   );
 
   // Reply & Placement timing metrics
-  const repliedApplications = filteredApps.filter((a) => a.hr_replied);
-  const interviewApps = filteredApps.filter(
-    (a) => ["interview", "offer", "placed"].includes(a.status) || Boolean(a.interview_round)
+  const repliedApplications = filteredApps.filter(
+    (a) => isVerifiedSubmittedApp(a) && a.hr_replied
   );
-  const placedApps = filteredApps.filter((a) => a.status === "placed" || a.status === "offer");
+  const interviewApps = filteredApps.filter(
+    (a) =>
+      isVerifiedSubmittedApp(a) &&
+      (["interview", "offer", "placed"].includes(a.status) || Boolean(a.interview_round))
+  );
+  const placedApps = filteredApps.filter(
+    (a) => isVerifiedSubmittedApp(a) && (a.status === "placed" || a.status === "offer")
+  );
   const placedStudentIds = new Set(placedApps.map((a) => a.student_id));
 
   const replyDays = repliedApplications
@@ -585,11 +604,14 @@ export async function GET(request: Request) {
       ? Math.round(students.reduce((sum, s) => sum + s.ats_score, 0) / students.length)
       : 0;
   const atsReadyStudents = students.filter((s) => s.ats_score >= 80).length;
-  const submittedAppsCount = filteredApps.filter((a) =>
-    ["applied", "replied", "interview", "offer", "placed"].includes(a.status)
+  const submittedAppsCount = filteredApps.filter(
+    (a) => a.verified_submission && SUBMITTED_STATUSES_SET.has(a.status)
   ).length;
-  const allCentersSubmittedApps = allApps.filter((a) =>
-    ["applied", "replied", "interview", "offer", "placed"].includes(a.status)
+  const allCentersSubmittedApps = allApps.filter(
+    (a) => a.verified_submission && SUBMITTED_STATUSES_SET.has(a.status)
+  ).length;
+  const externalOpenedApps = filteredApps.filter(
+    (a) => a.status === "external_opened"
   ).length;
 
   const PLAN_PRICES_INR: Record<string, number> = {
@@ -670,6 +692,7 @@ export async function GET(request: Request) {
       totalHrContacts,
       totalApps: filteredApps.length,
       submittedApps: submittedAppsCount,
+      externalOpenedApps,
       allCentersTotalApps: allApps.length,
       allCentersSubmittedApps,
       totalReplies: repliedApplications.length,

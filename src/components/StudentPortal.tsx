@@ -44,8 +44,14 @@ import {
   Trophy,
   Eye,
   EyeOff,
+  Menu,
 } from "lucide-react";
 import { MatchRing } from "./MatchRing";
+import {
+  ApplyPulseEmblem,
+  SakugaActionButton,
+  SakugaSparkIcon,
+} from "./SakugaNavEffects";
 import { AgentSwarmOverlay } from "./AgentSwarmOverlay";
 import { AtsStudioTab } from "./AtsStudioTab";
 import { LiveInterviewArena } from "./LiveInterviewArena";
@@ -209,6 +215,10 @@ interface ApplicationItem {
   cover_letter: string;
   email_subject: string;
   status: string;
+  verified_submission?: boolean;
+  email_message_id?: string;
+  external_confirmed_at?: string;
+  opened_at?: string;
   apply_url: string;
   recipient_email: string;
   delivery_note: string;
@@ -293,6 +303,24 @@ function GoogleIcon({ className = "w-4 h-4" }: { className?: string }) {
   );
 }
 
+const VERIFIED_SUBMITTED_STATUSES = new Set([
+  "applied",
+  "replied",
+  "interview",
+  "offer",
+  "placed",
+]);
+
+function isVerifiedSubmittedApp(app: {
+  status: string;
+  verified_submission?: boolean | number;
+}): boolean {
+  return (
+    VERIFIED_SUBMITTED_STATUSES.has(app.status) &&
+    (app.verified_submission === true || app.verified_submission === 1)
+  );
+}
+
 export function StudentPortal({
   user,
   profile,
@@ -365,7 +393,9 @@ export function StudentPortal({
   const [platformSearch, setPlatformSearch] = useState("");
   const [showAllPlatformPills, setShowAllPlatformPills] = useState(false);
   const [showAllSearchSites, setShowAllSearchSites] = useState(false);
-  const [appFilter, setAppFilter] = useState<"all" | "submitted" | "replied" | "interviews" | "offers" | "queued">("all");
+  const [appFilter, setAppFilter] = useState<
+    "all" | "submitted" | "external_opened" | "replied" | "interviews" | "offers" | "queued"
+  >("all");
   const [hrSearch, setHrSearch] = useState("");
   const [activeJobId, setActiveJobId] = useState<number | null>(null);
   const [atsOverview, setAtsOverview] = useState<{
@@ -382,6 +412,9 @@ export function StudentPortal({
   const [swarmSummary, setSwarmSummary] = useState("");
   const [swarmTargetCount, setSwarmTargetCount] = useState<number>(0);
   const [swarmCompletedCount, setSwarmCompletedCount] = useState<number | undefined>(undefined);
+  const [swarmQueuedExternalCount, setSwarmQueuedExternalCount] = useState<number>(0);
+  const [swarmError, setSwarmError] = useState<string | null>(null);
+  const [autopilotError, setAutopilotError] = useState<string | null>(null);
   const [externalApplyQueue, setExternalApplyQueue] = useState<
     Array<{
       applicationId: number;
@@ -398,6 +431,7 @@ export function StudentPortal({
   const [appCounts, setAppCounts] = useState<{
     total: number;
     submitted: number;
+    externalOpened?: number;
     replied: number;
     interviews: number;
     offers: number;
@@ -458,6 +492,15 @@ export function StudentPortal({
   const [emailSubject, setEmailSubject] = useState("");
   const [emailBody, setEmailBody] = useState("");
   const [sendingEmail, setSendingEmail] = useState(false);
+  const [hrModalError, setHrModalError] = useState<string | null>(null);
+  const [confirmingExternalApp, setConfirmingExternalApp] = useState<{
+    id: number;
+    jobId?: number;
+    company: string;
+    role_title: string;
+    apply_url?: string;
+  } | null>(null);
+  const [confirmingExternalBusy, setConfirmingExternalBusy] = useState(false);
   const [previewApp, setPreviewApp] = useState<ApplicationItem | null>(null);
 
   const [trackApp, setTrackApp] = useState<ApplicationItem | null>(null);
@@ -600,9 +643,21 @@ export function StudentPortal({
   });
   const [autoFillBanner, setAutoFillBanner] = useState<string | null>(null);
 
-  const emailReady = Boolean(
-    (profile.smtp_user && profile.has_smtp_pass) || globalSmtpConfigured
+  const hasUploadedResume = Boolean(
+    profile.resume_filename && profile.resume_filename.trim()
   );
+
+  const emailReady = Boolean(
+    (profile.smtp_verified && profile.smtp_user && profile.has_smtp_pass) ||
+      profile.google_gmail_connected ||
+      gmailLiveConnected
+  );
+
+  useEffect(() => {
+    setGmailLiveConnected(
+      Boolean((profile.smtp_verified && profile.has_smtp_pass) || profile.google_gmail_connected)
+    );
+  }, [profile.smtp_verified, profile.has_smtp_pass, profile.google_gmail_connected]);
 
   useEffect(() => {
     mainScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -639,6 +694,20 @@ export function StudentPortal({
 
   const initialVaultChecked = useRef(false);
 
+  useEffect(() => {
+    if (typeof window === "undefined" || !user?.email) return;
+    try {
+      const cleanEmail = user.email.trim().toLowerCase();
+      const v2Key = "apc_vault_v2_" + cleanEmail;
+      const legacyKey = "apc_vault_v1_" + cleanEmail;
+      if (localStorage.getItem(v2Key)) {
+        localStorage.removeItem(legacyKey);
+      }
+    } catch {
+      // Safari Private Mode safety
+    }
+  }, [user?.email]);
+
   const backupVaultToBrowser = useCallback(async () => {
     if (typeof window === "undefined" || !user?.email) return;
     try {
@@ -646,7 +715,14 @@ export function StudentPortal({
       if (!res || !res.ok) return;
       const data = await res.json().catch(() => null);
       if (data && data.ok && data.vaultToken) {
-        const storageKey = "apc_vault_v1_" + user.email.trim().toLowerCase();
+        const cleanEmail = user.email.trim().toLowerCase();
+        const storageKey = "apc_vault_v2_" + cleanEmail;
+        const legacyKey = "apc_vault_v1_" + cleanEmail;
+        try {
+          localStorage.removeItem(legacyKey);
+        } catch {
+          // ignore
+        }
         let prevVault: { ver?: number; hasResume?: boolean; resumeFilename?: string; resumeLength?: number } = {};
         try {
           const raw = localStorage.getItem(storageKey);
@@ -656,6 +732,7 @@ export function StudentPortal({
         }
         const vaultPayload = {
           ver: data.ver || Date.now(),
+          verifiedSubmissionsV23: Boolean(data.verifiedSubmissionsV23 ?? true),
           vaultToken: data.vaultToken,
           hasResume: Boolean(data.hasResume ?? (profile.resume_filename || prevVault.hasResume)),
           resumeFilename: data.resumeFilename || profile.resume_filename || prevVault.resumeFilename || "",
@@ -678,8 +755,19 @@ export function StudentPortal({
       }
       initialVaultChecked.current = true;
       try {
-        const storageKey = "apc_vault_v1_" + user.email.trim().toLowerCase();
-        const raw = localStorage.getItem(storageKey);
+        const cleanEmail = user.email.trim().toLowerCase();
+        const storageKey = "apc_vault_v2_" + cleanEmail;
+        const legacyKey = "apc_vault_v1_" + cleanEmail;
+        const rawV2 = localStorage.getItem(storageKey);
+        const rawLegacy = localStorage.getItem(legacyKey);
+        const raw = rawV2 || rawLegacy;
+        if (rawLegacy) {
+          try {
+            localStorage.removeItem(legacyKey);
+          } catch {
+            // ignore
+          }
+        }
         if (!raw) return false;
         const parsed = JSON.parse(raw);
         const vaultToken = parsed?.vaultToken;
@@ -698,7 +786,12 @@ export function StudentPortal({
           (!serverFilename && vaultHadResume) ||
           (serverText.length < 1500 && (vaultResumeLen >= 1500 || vaultHadResume));
 
-        if (!needsRestore) return false;
+        if (!needsRestore) {
+          if (!rawV2 && rawLegacy) {
+            void backupVaultToBrowser();
+          }
+          return false;
+        }
 
         const res = await fetch("/api/student/vault-sync", {
           method: "POST",
@@ -709,6 +802,7 @@ export function StudentPortal({
         if (res && res.ok) {
           const syncData = await res.json().catch(() => null);
           if (syncData && syncData.restored) {
+            void backupVaultToBrowser();
             notify("⚡ Restored your 16KB profile vault from browser backup", "info");
             return true;
           }
@@ -718,7 +812,7 @@ export function StudentPortal({
       }
       return false;
     },
-    [user?.email, profile.resume_filename, profile.resume_text, notify]
+    [user?.email, profile.resume_filename, profile.resume_text, notify, backupVaultToBrowser]
   );
 
   const loadData = useCallback(async (forceSyncForms = false) => {
@@ -1196,8 +1290,7 @@ export function StudentPortal({
   // Smart Non-Overlapping Live Gmail Auto-Sync Loop (works on Vercel serverless where Node setInterval sleeps)
   const canLiveSyncGmail = Boolean(
     gmailLiveConnected ||
-      profile.smtp_verified ||
-      (profile.smtp_user && profile.has_smtp_pass) ||
+      (profile.smtp_verified && profile.smtp_user && profile.has_smtp_pass) ||
       profile.google_gmail_connected
   );
 
@@ -1869,9 +1962,27 @@ export function StudentPortal({
   }
 
   async function handleRunAutopilot(source = "all", category = "all") {
-    const unappliedJobsNow = jobs.filter(
-      (j) => !j.application_status || j.application_status === "queued"
-    ).length;
+    setAutopilotError(null);
+    setSwarmError(null);
+    setSwarmQueuedExternalCount(0);
+
+    if (!hasUploadedResume) {
+      const msg =
+        "Please upload your resume (PDF/DOCX) in Settings before running Auto-Apply.";
+      setAutopilotError(msg);
+      notify(msg, "error");
+      return;
+    }
+
+    if (!emailReady) {
+      const msg =
+        "Please connect your Gmail App Password or Google OAuth before running Auto-Apply.";
+      setAutopilotError(msg);
+      setShowGmailConnectCard(true);
+      notify(msg, "error");
+      return;
+    }
+
     const unappliedJobsWithEmail = jobs.filter(
       (j) =>
         (!j.application_status || j.application_status === "queued") &&
@@ -1904,73 +2015,18 @@ export function StudentPortal({
           syncFirst: currentTotalUnapplied === 0,
         }),
       });
-      const data = await res.json();
-      if (res.ok) {
-        if (data.requiresGmailConnect) {
-          setSwarmActive(false);
-          setActiveTab("inbox");
-          setShowGmailConnectCard(true);
-          notify(
-            data.summary ||
-              "Enter your Gmail + 16-letter Google App Password below to connect live Gmail sync!",
-            "info"
-          );
-          return;
-        }
-        if (data.quotaReached || data.hrQuotaReached) {
-          setQuotaUpgradeBanner({
-            message:
-              data.quotaMessage ||
-              data.summary ||
-              "Monthly plan application cap reached! Upgrade to ₹1,500 Unlimited Jobs or ₹2,500 Everything Unlimited.",
-            suggestedUpgrade: data.suggestedUpgrade,
-          });
-        } else {
-          setQuotaUpgradeBanner(null);
-        }
-        const emailsSentNow = typeof data.hrEmailsSent === "number" ? data.hrEmailsSent : 0;
-        const extQueue: typeof externalApplyQueue = Array.isArray(data.externalApplyQueue)
-          ? data.externalApplyQueue
-          : [];
-        if (extQueue.length > 0) {
-          setExternalApplyQueue(extQueue);
-        }
-        const totalActioned = emailsSentNow + extQueue.length;
-        if (totalActioned === 0) {
-          setSwarmActive(false);
-          notify(
-            data.quotaMessage ||
-              data.summary ||
-              "0 emails sent & 0 new external jobs queued — switch to Passout Student · Full Access (free unlimited) or upgrade your Working Pro quota.",
-            "info"
-          );
-          await loadData();
-          return;
-        }
-        setSwarmCompletedCount(totalActioned);
-        setSwarmSummary(data.summary);
-        await loadData();
-        void backupVaultToBrowser();
-        const elapsed = Date.now() - startedAt;
-        const remainingVisualMs = Math.max(1200, 5200 - elapsed);
-        setTimeout(() => {
-          setSwarmActive(false);
-          notify(
-            data.summary,
-            data.quotaReached && totalActioned === 0 ? "info" : "success"
-          );
-        }, remainingVisualMs);
-      } else {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false || data.resumeMissing) {
         setSwarmActive(false);
         if (data.requiresGmailConnect) {
           setActiveTab("inbox");
           setShowGmailConnectCard(true);
-          notify(
+          const msg =
             data.summary ||
-              data.error ||
-              "Enter your Gmail + 16-letter Google App Password below to connect live Gmail sync!",
-            "info"
-          );
+            data.error ||
+            "Enter your Gmail + 16-letter Google App Password below to connect live Gmail sync!";
+          setAutopilotError(msg);
+          notify(msg, "info");
           return;
         }
         if (res.status === 402 || data.quotaReached) {
@@ -1982,10 +2038,115 @@ export function StudentPortal({
             suggestedUpgrade: data.suggestedUpgrade,
           });
         }
-        notify(data.error || "Workflow run failed", "error");
+        const errMsg = String(
+          data.deliveryError || data.error || data.summary || "Workflow run failed"
+        );
+        setAutopilotError(errMsg);
+        setSwarmError(errMsg);
+        notify(errMsg, "error");
+        await loadData();
+        return;
       }
+
+      if (data.requiresGmailConnect) {
+        setSwarmActive(false);
+        setActiveTab("inbox");
+        setShowGmailConnectCard(true);
+        notify(
+          data.summary ||
+            "Enter your Gmail + 16-letter Google App Password below to connect live Gmail sync!",
+          "info"
+        );
+        return;
+      }
+      if (data.quotaReached || data.hrQuotaReached) {
+        setQuotaUpgradeBanner({
+          message:
+            data.quotaMessage ||
+            data.summary ||
+            "Monthly plan application cap reached! Upgrade to ₹1,500 Unlimited Jobs or ₹2,500 Everything Unlimited.",
+          suggestedUpgrade: data.suggestedUpgrade,
+        });
+      } else {
+        setQuotaUpgradeBanner(null);
+      }
+
+      const emailsSentNow = Number(data.emailsSent ?? data.hrEmailsSent ?? 0);
+      const extQueue: typeof externalApplyQueue = Array.isArray(data.externalQueue)
+        ? data.externalQueue
+        : Array.isArray(data.externalApplyQueue)
+          ? data.externalApplyQueue
+          : [];
+      setSwarmQueuedExternalCount(extQueue.length);
+      if (extQueue.length > 0) {
+        setExternalApplyQueue(extQueue);
+      }
+
+      const deliveryWarn =
+        typeof data.deliveryError === "string" && data.deliveryError.trim()
+          ? data.deliveryError.trim()
+          : typeof data.error === "string" && data.error.trim()
+            ? data.error.trim()
+            : "";
+
+      if (deliveryWarn) {
+        setAutopilotError(deliveryWarn);
+        setSwarmError(deliveryWarn);
+      }
+
+      if (emailsSentNow === 0) {
+        setSwarmCompletedCount(0);
+        if (deliveryWarn) {
+          setSwarmActive(false);
+          notify(deliveryWarn, "error");
+          await loadData();
+          return;
+        }
+        if (extQueue.length > 0) {
+          const queueMsg = `0 HR emails sent · ${extQueue.length} external site(s) queued below. Open each site and click "Confirm Submitted" after applying.`;
+          setSwarmSummary(queueMsg);
+          await loadData();
+          void backupVaultToBrowser();
+          const elapsed = Date.now() - startedAt;
+          setTimeout(() => {
+            setSwarmActive(false);
+            notify(queueMsg, "info");
+          }, Math.max(1200, 3200 - elapsed));
+          return;
+        }
+        setSwarmActive(false);
+        notify(
+          data.quotaMessage ||
+            data.summary ||
+            "0 emails sent & 0 new external jobs queued — check your Gmail settings or plan quota.",
+          "info"
+        );
+        await loadData();
+        return;
+      }
+
+      setSwarmCompletedCount(emailsSentNow);
+      setSwarmSummary(
+        data.summary ||
+          `Dispatched ${emailsSentNow} verified HR email(s) with ${profile.resume_filename} attached.`
+      );
+      await loadData();
+      void backupVaultToBrowser();
+      const elapsed = Date.now() - startedAt;
+      const remainingVisualMs = Math.max(1200, 5200 - elapsed);
+      setTimeout(() => {
+        setSwarmActive(false);
+        notify(
+          deliveryWarn ||
+            data.summary ||
+            `Sent ${emailsSentNow} verified HR email(s) with your resume attached.`,
+          deliveryWarn ? "error" : "success"
+        );
+      }, remainingVisualMs);
     } catch {
       setSwarmActive(false);
+      setAutopilotError("Auto-apply request failed");
+      setSwarmError("Auto-apply request failed");
       notify("Auto-apply request failed", "error");
     } finally {
       setRunningAutopilot(false);
@@ -2008,28 +2169,38 @@ export function StudentPortal({
       window.open(normalizeExternalUrl(item.applyUrl), "_blank", "noopener,noreferrer");
     }
     try {
+      let res: Response | null = null;
       if (item.applicationId > 0) {
-        await fetch("/api/applications", {
+        res = await fetch("/api/applications", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: item.applicationId, status: "applied" }),
+          body: JSON.stringify({ id: item.applicationId, status: "external_opened" }),
         });
       } else if (item.jobId > 0) {
-        await fetch("/api/applications", {
+        res = await fetch("/api/applications", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ jobId: item.jobId, status: "applied" }),
+          body: JSON.stringify({ jobId: item.jobId, status: "external_opened" }),
         });
       }
-      setExternalApplyQueue((prev) => prev.filter((q) => q.jobId !== item.jobId && q.applicationId !== item.applicationId));
+      if (res && !res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        if (res.status !== 409) {
+          notify(errData.error || "Could not record external site open", "error");
+          return;
+        }
+      }
+      setExternalApplyQueue((prev) =>
+        prev.filter((q) => q.jobId !== item.jobId && q.applicationId !== item.applicationId)
+      );
       notify(
-        `Opened ${item.company} (${item.atsPlatform}) & copied your JD-tailored cover letter to clipboard!`,
-        "success"
+        `Opened ${item.company} (${item.atsPlatform}) & copied cover letter. Click "Confirm Submitted" once you finish applying on their website.`,
+        "info"
       );
       await loadData();
       void backupVaultToBrowser();
     } catch {
-      // keep queue item if network error
+      notify("Network error recording external site open", "error");
     }
   }
 
@@ -2037,6 +2208,67 @@ export function StudentPortal({
     const batch = externalApplyQueue.slice(0, count);
     for (const item of batch) {
       await launchExternalSiteApply(item);
+    }
+  }
+
+  async function handleConfirmExternalSubmitted() {
+    if (!confirmingExternalApp) return;
+    setConfirmingExternalBusy(true);
+    try {
+      const usePost = confirmingExternalApp.id <= 0 && Boolean(confirmingExternalApp.jobId);
+      const res = await fetch("/api/applications", {
+        method: usePost ? "POST" : "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          usePost
+            ? {
+                jobId: confirmingExternalApp.jobId,
+                status: "applied",
+                confirmExternalSubmission: true,
+              }
+            : {
+                id: confirmingExternalApp.id,
+                status: "applied",
+                confirmExternalSubmission: true,
+              }
+        ),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        notify(
+          `Confirmed submission for ${confirmingExternalApp.company} (${confirmingExternalApp.role_title})!`,
+          "success"
+        );
+        setConfirmingExternalApp(null);
+        await loadData();
+        void backupVaultToBrowser();
+      } else {
+        notify(data.error || "Could not confirm external submission", "error");
+      }
+    } catch {
+      notify("Network error confirming external submission", "error");
+    } finally {
+      setConfirmingExternalBusy(false);
+    }
+  }
+
+  async function handleReturnExternalToQueue(appId: number, company: string) {
+    try {
+      const res = await fetch("/api/applications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: appId, status: "queued" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        notify(`Returned ${company} to 1-Click Queue without counting as submitted.`, "info");
+        await loadData();
+        void backupVaultToBrowser();
+      } else {
+        notify(data.error || "Could not return application to queue", "error");
+      }
+    } catch {
+      notify("Network error updating application", "error");
     }
   }
 
@@ -2547,6 +2779,7 @@ export function StudentPortal({
   function openHrModal(contact: HrContact, toneOverride?: CoverLetterTone) {
     const chosenTone = toneOverride ?? hrCoverStyle;
     setHrCoverStyle(chosenTone);
+    setHrModalError(null);
     const generated = synthesizeCoverLetterForTarget(
       {
         company: contact.company,
@@ -2568,6 +2801,22 @@ export function StudentPortal({
 
   async function handleSendDirectHrEmail() {
     if (!selectedContact) return;
+    setHrModalError(null);
+
+    if (!hasUploadedResume) {
+      const msg = "Please upload your resume (PDF/DOCX) in Settings before sending HR emails.";
+      setHrModalError(msg);
+      notify(msg, "error");
+      return;
+    }
+
+    if (!emailReady) {
+      const msg = "Please connect your Gmail App Password or Google OAuth first to send real emails.";
+      setHrModalError(msg);
+      notify(msg, "error");
+      return;
+    }
+
     setSendingEmail(true);
     try {
       const res = await fetch("/api/hr-contacts/send", {
@@ -2579,10 +2828,15 @@ export function StudentPortal({
           customBody: emailBody,
         }),
       });
-      const data = await res.json();
-      if (res.ok) {
-        notify(`Sent to ${selectedContact.company}: ${data.info}`, "success");
+      const data = await res.json().catch(() => ({}));
+      const sentCount = typeof data.sentCount === "number" ? data.sentCount : res.ok && data.ok !== false ? 1 : 0;
+      if (res.ok && data.ok !== false && sentCount > 0) {
+        notify(
+          `Sent to ${selectedContact.company}: ${data.info || "Email delivered with your resume attached."}`,
+          "success"
+        );
         setSelectedContact(null);
+        setHrModalError(null);
         await loadData();
         void backupVaultToBrowser();
       } else {
@@ -2594,9 +2848,19 @@ export function StudentPortal({
             suggestedUpgrade: data.suggestedUpgrade || "ultimate_2500",
           });
           setSelectedContact(null);
+          notify(data.error || "Direct HR Outreach monthly quota reached!", "error");
+          return;
         }
-        notify(data.error || "Could not send email", "error");
+        const errMsg = String(
+          data.error || data.info || "Could not send email. Please check your resume and Gmail connection."
+        );
+        setHrModalError(errMsg);
+        notify(errMsg, "error");
       }
+    } catch {
+      const errMsg = "Network error sending HR email. Please try again.";
+      setHrModalError(errMsg);
+      notify(errMsg, "error");
     } finally {
       setSendingEmail(false);
     }
@@ -2683,7 +2947,7 @@ export function StudentPortal({
         }),
       });
       const data = await res.json();
-      if (res.ok) {
+      if (res.ok && data.ok !== false) {
         notify(
           data.message ||
             (data.sentLive
@@ -2693,8 +2957,10 @@ export function StudentPortal({
         );
         await loadData();
       } else {
-        notify(data.error || "Could not send reply", "error");
+        notify(data.error || data.message || "Could not send reply", "error");
       }
+    } catch {
+      notify("Could not send reply due to network error", "error");
     } finally {
       setSendingAiReply(false);
     }
@@ -2734,43 +3000,83 @@ export function StudentPortal({
     }
   }
 
-  async function handleJobApply(job: JobItem, status: "applied" | "queued") {
-    const res = await fetch("/api/applications", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jobId: job.id, status }),
-    });
-    if (res.ok) {
+  async function handleJobApply(job: JobItem, status: "applied" | "queued" | "external_opened") {
+    if (job.source === "campus_drive" && status === "applied" && !hasUploadedResume) {
       notify(
-        job.source === "campus_drive"
-          ? `Applied directly to ${job.company} (${job.title}) with your resume!`
-          : status === "applied"
-            ? `Recorded application for ${job.title} at ${job.company}`
-            : `Saved ${job.title} to your 1-Click Queue`,
-        "success"
+        "Please upload your resume (PDF/DOCX) in Settings before applying to Campus Drives.",
+        "error"
       );
-      await loadData();
-      void backupVaultToBrowser();
+      return;
+    }
+    const effectiveStatus =
+      job.source !== "campus_drive" && status === "applied" ? "external_opened" : status;
+    try {
+      const res = await fetch("/api/applications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobId: job.id, status: effectiveStatus }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        notify(
+          job.source === "campus_drive" && effectiveStatus === "applied"
+            ? `Applied directly to ${job.company} (${job.title}) with your resume!`
+            : effectiveStatus === "external_opened"
+              ? `Marked ${job.company} as opened. Confirm submission after applying on their website.`
+              : `Saved ${job.title} to your 1-Click Queue`,
+          effectiveStatus === "applied" ? "success" : "info"
+        );
+        await loadData();
+        void backupVaultToBrowser();
+      } else {
+        notify(data.error || "Could not save application", "error");
+      }
+    } catch {
+      notify("Network error saving application", "error");
     }
   }
 
   async function handleStatusChange(appId: number, status: string) {
-    const res = await fetch("/api/applications", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: appId, status }),
-    });
-    if (res.ok) {
-      notify(`Updated status to ${status}`, "info");
-      await loadData();
-      void backupVaultToBrowser();
+    const targetApp = applications.find((a) => a.id === appId);
+    if (
+      targetApp &&
+      !isVerifiedSubmittedApp(targetApp) &&
+      VERIFIED_SUBMITTED_STATUSES.has(status)
+    ) {
+      setConfirmingExternalApp({
+        id: targetApp.id,
+        company: targetApp.company,
+        role_title: targetApp.role_title,
+        apply_url: targetApp.apply_url,
+      });
+      return;
+    }
+    try {
+      const res = await fetch("/api/applications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: appId, status }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        notify(`Updated status to ${status}`, "info");
+        await loadData();
+        void backupVaultToBrowser();
+      } else {
+        notify(data.error || "Could not update status", "error");
+      }
+    } catch {
+      notify("Network error updating status", "error");
     }
   }
 
   function openTrackModal(app: ApplicationItem) {
     setTrackApp(app);
     setTrackForm({
-      status: app.status === "applied" || app.status === "queued" ? "replied" : app.status,
+      status:
+        app.status === "applied" || app.status === "queued" || app.status === "external_opened"
+          ? "replied"
+          : app.status,
       hr_replied: true,
       reply_summary: app.reply_summary || "",
       interview_round: app.interview_round || "HR Screening",
@@ -2791,14 +3097,30 @@ export function StudentPortal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: trackApp.id, ...trackForm }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(`Saved HR reply / interview update for ${trackApp.company}!`, "success");
         setTrackApp(null);
         await loadData();
         void backupVaultToBrowser();
+      } else if (res.status === 400 && data.code === "CONFIRMATION_REQUIRED") {
+        const pendingApp = trackApp;
+        setTrackApp(null);
+        setConfirmingExternalApp({
+          id: pendingApp.id,
+          company: pendingApp.company,
+          role_title: pendingApp.role_title,
+          apply_url: pendingApp.apply_url,
+        });
+        notify(
+          data.error || "Please confirm this application was submitted before logging an HR reply.",
+          "info"
+        );
       } else {
-        notify("Failed to save update", "error");
+        notify(data.error || "Failed to save update", "error");
       }
+    } catch {
+      notify("Network error saving update", "error");
     } finally {
       setSavingTrack(false);
     }
@@ -2965,29 +3287,36 @@ export function StudentPortal({
     );
     setShowOnboarding(false);
     notify("Setup complete! Your student profile is live.", "success");
-    await handleRunAutopilot();
+    if (hasUploadedResume && emailReady) {
+      await handleRunAutopilot();
+    }
   }
 
   // ONBOARDING WIZARD (Apple / Stripe Editorial Style)
   if (showOnboarding) {
     return (
       <div className="min-h-screen w-full max-w-[100vw] overflow-x-hidden bg-[#f5f5f7] flex flex-col">
-        <nav className="navbar navbar-light navbar-editorial sticky-top py-2">
-          <div className="container-fluid px-4 lg:px-8 w-full">
-            <span className="navbar-brand d-flex align-items-center gap-2 fw-bold text-dark">
-              <span className="d-inline-flex rounded-3 bg-dark text-white p-1.5">
-                <Briefcase className="w-4 h-4" />
+        <nav
+          className="navbar navbar-light navbar-editorial sticky-top py-2 w-100 max-w-full"
+          aria-label="Onboarding navigation"
+        >
+          <div className="container-fluid px-3 px-sm-4 px-xl-5 w-full">
+            <span className="navbar-brand sakuga-brand d-inline-flex align-items-center gap-2 fw-bold text-nowrap text-dark">
+              <ApplyPulseEmblem />
+              <span className="tracking-tight" style={{ fontSize: "1.04rem" }}>
+                ApplyPulse Setup
               </span>
-              ApplyPulse Setup
             </span>
             <button
+              type="button"
               onClick={async () => {
                 await saveProfilePatch({ onboarding_completed: true }, true);
                 setShowOnboarding(false);
               }}
-              className="btn btn-sm btn-outline-dark rounded-pill px-3 fw-semibold"
+              className="btn btn-sm btn-outline-dark sakuga-btn-outline rounded-pill fw-semibold d-inline-flex align-items-center gap-1.5 text-nowrap"
             >
-              Skip to Dashboard →
+              <span>Skip to Dashboard</span>
+              <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
         </nav>
@@ -3299,24 +3628,29 @@ export function StudentPortal({
   }
 
   // Computed KPIs (Tracker + Synced Gmail HR Replies & Interviews + Unapplied Totals)
-  const submittedCount =
-    appCounts?.submitted ??
-    applications.filter((a) =>
-      ["applied", "replied", "interview", "offer", "placed"].includes(a.status)
-    ).length;
+  const verifiedSubmittedApps = applications.filter((a) => isVerifiedSubmittedApp(a));
+  const externalOpenedApps = applications.filter((a) => a.status === "external_opened");
+  const externalOpenedCount = appCounts?.externalOpened ?? externalOpenedApps.length;
+  const submittedCount = appCounts?.submitted ?? verifiedSubmittedApps.length;
   const repliedCount =
     appCounts?.replied ??
     applications.filter(
-      (a) => a.hr_replied || ["replied", "interview", "offer", "placed"].includes(a.status)
+      (a) =>
+        Boolean(a.verified_submission) &&
+        (a.hr_replied || ["replied", "interview", "offer", "placed"].includes(a.status))
     ).length;
   const interviewCount =
     appCounts?.interviews ??
     applications.filter(
-      (a) => ["interview", "offer", "placed"].includes(a.status) || Boolean(a.interview_round)
+      (a) =>
+        Boolean(a.verified_submission) &&
+        (["interview", "offer", "placed"].includes(a.status) || Boolean(a.interview_round))
     ).length;
   const offerCount =
     appCounts?.offers ??
-    applications.filter((a) => ["offer", "placed"].includes(a.status)).length;
+    applications.filter(
+      (a) => Boolean(a.verified_submission) && ["offer", "placed"].includes(a.status)
+    ).length;
   const totalTrackedAppsCount = appCounts?.total ?? applications.length;
   const campusJobsCount = jobs.filter((j) => j.source === "campus_drive").length;
   const unappliedJobsCount = jobs.filter(
@@ -3568,58 +3902,65 @@ export function StudentPortal({
 
   return (
     <div className="min-h-screen lg:h-screen w-full max-w-[100vw] overflow-x-hidden lg:overflow-hidden bg-[#f5f5f7] flex flex-col">
-      {/* 1. TOP HORIZONTAL BOOTSTRAP 5 FROSTED NAVBAR */}
-      <nav className="navbar navbar-expand-lg navbar-light navbar-editorial sticky-top shrink-0 py-2">
-        <div className="container-fluid px-4 lg:px-8 w-full">
+      {/* 1. TOP HORIZONTAL BOOTSTRAP 5 FROSTED NAVBAR + SAKUGA VFX ACCENTS */}
+      <nav
+        className="navbar navbar-expand-xl navbar-light navbar-editorial sticky-top shrink-0 py-2 w-100 max-w-full"
+        aria-label="Student portal navigation"
+      >
+        <div className="container-fluid px-3 px-sm-4 px-xxl-4 w-full gap-2">
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
               setActiveTab("overview");
+              setNavOpen(false);
             }}
-            className="navbar-brand d-flex align-items-center gap-2.5 fw-bold text-nowrap text-dark"
+            className="navbar-brand sakuga-brand d-inline-flex align-items-center gap-2 fw-bold text-nowrap text-dark"
           >
-            <span
-              className="d-inline-flex align-items-center justify-content-center rounded-3 text-white p-1.5"
-              style={{ background: "#1d1d1f" }}
-            >
-              <Briefcase className="w-4 h-4" />
+            <ApplyPulseEmblem />
+            <span className="tracking-tight" style={{ fontSize: "1.05rem" }}>
+              ApplyPulse
             </span>
-            <span>ApplyPulse</span>
           </a>
 
           <button
-            className="navbar-toggler border-0"
+            className="navbar-toggler d-xl-none d-inline-flex align-items-center justify-content-center"
             type="button"
+            aria-controls="applypulse-student-nav"
             aria-expanded={navOpen}
             aria-label="Toggle navigation"
             onClick={() => setNavOpen((v) => !v)}
           >
-            <span className="navbar-toggler-icon" />
+            {navOpen ? (
+              <X className="w-4 h-4 text-[#1d1d1f]" />
+            ) : (
+              <Menu className="w-4 h-4 text-[#1d1d1f]" />
+            )}
           </button>
 
-          <div className={`collapse navbar-collapse ${navOpen ? "show" : ""}`}>
+          <div
+            id="applypulse-student-nav"
+            className={`collapse navbar-collapse gap-2 ${navOpen ? "show" : ""}`}
+          >
             {/* Quick Global Search in Topbar */}
-            <div className="mx-lg-4 my-2 my-lg-0 flex-grow-1" style={{ maxWidth: "400px" }}>
-              <div className="position-relative">
-                <Search
-                  className="w-3.5 h-3.5 text-secondary position-absolute"
-                  style={{ left: "12px", top: "50%", transform: "translateY(-50%)" }}
-                />
-                <input
-                  type="text"
-                  value={jobSearch}
-                  onChange={(e) => {
-                    setJobSearch(e.target.value);
-                    if (activeTab !== "jobs" && e.target.value.trim()) setActiveTab("jobs");
-                  }}
-                  placeholder="Search jobs, companies, skills..."
-                  className="w-full rounded-pill editorial-input ps-5 pe-3 py-1.5 text-xs"
-                />
-              </div>
+            <div className="sakuga-search-wrap my-2 my-xl-0 me-xl-2">
+              <Search
+                className="w-3.5 h-3.5 text-secondary position-absolute pointer-events-none"
+                style={{ left: "13px", top: "50%", transform: "translateY(-50%)" }}
+              />
+              <input
+                type="text"
+                value={jobSearch}
+                onChange={(e) => {
+                  setJobSearch(e.target.value);
+                  if (activeTab !== "jobs" && e.target.value.trim()) setActiveTab("jobs");
+                }}
+                placeholder="Search jobs, companies, skills..."
+                className="sakuga-search-input"
+              />
             </div>
 
-            <div className="ms-auto d-flex align-items-center gap-2 flex-shrink-0">
+            <div className="ms-xl-auto d-flex flex-wrap flex-xl-nowrap align-items-center gap-2 pb-2 pb-xl-0">
               <span
                 title={
                   sseConnected
@@ -3634,56 +3975,66 @@ export function StudentPortal({
                           : ""
                       }`
                 }
-                className="d-none d-lg-inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold text-nowrap"
+                className="sakuga-live-pill d-inline-flex align-items-center gap-1.5 rounded-pill text-nowrap"
               >
                 <span
-                  className={`h-2 w-2 rounded-full ${
+                  className={`h-2 w-2 rounded-full shrink-0 ${
                     sseConnected || lastLiveSyncAt
                       ? "bg-emerald-500 animate-pulse"
                       : "bg-amber-500 animate-pulse"
                   }`}
                 />
-                {sseConnected || lastLiveSyncAt ? "Live · Real-time" : "Live · Connecting"}
+                <span className="d-none d-xxl-inline">
+                  {sseConnected || lastLiveSyncAt ? "Live · Real-time" : "Live · Connecting"}
+                </span>
+                <span className="d-inline d-xxl-none">
+                  {sseConnected || lastLiveSyncAt ? "Live" : "Syncing"}
+                </span>
               </span>
 
               {/* 1-Click Dual Persona Mode Switcher Pill (Student Full Access vs Working Pro) */}
               <div
-                className="d-none d-xl-inline-flex items-center rounded-full bg-[#f5f5f7] border border-black/10 p-0.5 text-[11px] font-bold text-nowrap"
+                className="sakuga-segmented d-inline-flex align-items-center rounded-pill text-nowrap"
                 title="Switch 1-Click between Graduating/Passout Student (100% Free Full Access) and Working Professional Mode"
               >
                 <button
                   type="button"
                   disabled={switchingTrack}
                   onClick={() => handleSwitchCandidateTrack("student_passout")}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full transition cursor-pointer ${
+                  className={`sakuga-segmented-btn d-inline-flex align-items-center gap-1 cursor-pointer ${
                     personaForm.candidate_track === "student_passout"
-                      ? "bg-emerald-600 text-white shadow-2xs"
-                      : "text-[#52525b] hover:text-[#1d1d1f]"
+                      ? "is-student-active"
+                      : ""
                   }`}
                 >
-                  <GraduationCap className="w-3 h-3 shrink-0" />
-                  <span>Student · Full Access</span>
+                  <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+                  <span className="d-none d-xxl-inline">Student · Free</span>
+                  <span className="d-inline d-xxl-none">Student</span>
                 </button>
                 <button
                   type="button"
                   disabled={switchingTrack}
                   onClick={() => handleSwitchCandidateTrack("working_professional")}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full transition cursor-pointer ${
+                  className={`sakuga-segmented-btn d-inline-flex align-items-center gap-1 cursor-pointer ${
                     personaForm.candidate_track === "working_professional"
-                      ? "bg-[#1d1d1f] text-white shadow-2xs"
-                      : "text-[#52525b] hover:text-[#1d1d1f]"
+                      ? "is-pro-active"
+                      : ""
                   }`}
                 >
-                  <Briefcase className="w-3 h-3 shrink-0" />
-                  <span>Working Pro</span>
+                  <Briefcase className="w-3.5 h-3.5 shrink-0" />
+                  <span className="d-none d-xxl-inline">Working Pro</span>
+                  <span className="d-inline d-xxl-none">Pro</span>
                 </button>
               </div>
 
               <button
                 type="button"
-                onClick={() => setActiveTab("billing")}
+                onClick={() => {
+                  setActiveTab("billing");
+                  setNavOpen(false);
+                }}
                 title="Manage Monthly Subscription Plan & Usage Quota"
-                className={`d-none d-lg-inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-extrabold text-nowrap cursor-pointer transition border ${
+                className={`sakuga-quota-pill d-inline-flex align-items-center gap-1.5 rounded-pill text-nowrap cursor-pointer border ${
                   isStudentPassoutMode || subscriptionInfo?.planId === "ultimate_2500"
                     ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200"
                     : subscriptionInfo?.planId === "pro_1500"
@@ -3694,42 +4045,77 @@ export function StudentPortal({
                 }`}
               >
                 <Crown className="w-3.5 h-3.5 shrink-0" />
-                {isStudentPassoutMode
-                  ? "🎓 Full Access · ∞ Free"
-                  : subscriptionInfo
-                    ? subscriptionInfo.planId === "ultimate_2500"
-                      ? "₹2,500 · ∞ Unlimited"
-                      : subscriptionInfo.planId === "pro_1500"
-                        ? "₹1,500 · ∞ Jobs"
-                        : subscriptionInfo.planId === "starter_899"
-                          ? `₹899 · ${subscriptionInfo.jobsAppliedInCycle}/${subscriptionInfo.jobApplyLimit}`
-                          : `Trial · ${subscriptionInfo.jobsAppliedInCycle}/${subscriptionInfo.jobApplyLimit} · Upgrade`
-                    : "Plans & Quota"}
+                <span>
+                  {isStudentPassoutMode
+                    ? "Full Access · ∞ Free"
+                    : subscriptionInfo
+                      ? subscriptionInfo.planId === "ultimate_2500"
+                        ? "₹2,500 · ∞ Unlimited"
+                        : subscriptionInfo.planId === "pro_1500"
+                          ? "₹1,500 · ∞ Jobs"
+                          : subscriptionInfo.planId === "starter_899"
+                            ? `₹899 · ${subscriptionInfo.jobsAppliedInCycle}/${subscriptionInfo.jobApplyLimit}`
+                            : (
+                              <>
+                                Trial · {subscriptionInfo.jobsAppliedInCycle}/{subscriptionInfo.jobApplyLimit}
+                                <span className="d-none d-xxl-inline"> · Upgrade</span>
+                              </>
+                            )
+                      : "Plans & Quota"}
+                </span>
+                {!isStudentPassoutMode &&
+                  (!subscriptionInfo || subscriptionInfo.planId === "trial_free") && (
+                    <SakugaSparkIcon color="#6366f1" />
+                  )}
               </button>
+
+              <SakugaActionButton
+                variant="indigo"
+                disabled={runningAutopilot}
+                onClick={() => {
+                  setNavOpen(false);
+                  handleRunAutopilot("all", "all");
+                }}
+              >
+                <Zap className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {runningAutopilot ? (
+                    "Applying All..."
+                  ) : (
+                    <>
+                      <span className="d-none d-xxl-inline">
+                        Auto-Apply All ({totalUnapplied > 0 ? `${totalUnapplied} Left` : `✓ ${submittedCount} Applied`})
+                      </span>
+                      <span className="d-inline d-xxl-none">
+                        Auto-Apply ({totalUnapplied > 0 ? totalUnapplied : `✓ ${submittedCount}`})
+                      </span>
+                    </>
+                  )}
+                </span>
+              </SakugaActionButton>
+
+              <span className="sakuga-nav-divider d-none d-xxl-inline-block" aria-hidden="true" />
 
               <button
                 type="button"
-                onClick={() => handleRunAutopilot("all", "all")}
-                disabled={runningAutopilot}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full btn-indigo text-xs font-bold text-nowrap cursor-pointer disabled:opacity-60 shadow-2xs"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                {runningAutopilot
-                  ? "Applying All..."
-                  : `⚡ Auto-Apply All (${totalUnapplied > 0 ? `${totalUnapplied} Left` : `✓ ${submittedCount} Applied`})`}
-              </button>
-
-              <div
-                onClick={() => setActiveTab("profile")}
+                onClick={() => {
+                  setActiveTab("profile");
+                  setNavOpen(false);
+                }}
                 title="Open My LinkedIn-Synced 360° Profile"
-                className="text-end d-none d-md-block lh-sm text-nowrap cursor-pointer rounded-3 px-2.5 py-1 hover:bg-black/5 transition"
+                className="sakuga-profile-btn text-start text-xxl-end d-block d-xl-none d-xxl-block lh-sm text-nowrap cursor-pointer"
               >
-                <div className="fw-bold text-dark d-flex align-items-center justify-content-end gap-1.5" style={{ fontSize: "0.82rem" }}>
-                  <span>{liProfile?.fullName || user.full_name}</span>
+                <div
+                  className="fw-bold text-dark d-flex align-items-center justify-content-start justify-content-xxl-end gap-1.5"
+                  style={{ fontSize: "0.78rem" }}
+                >
+                  <span className="text-truncate" style={{ maxWidth: "140px" }}>
+                    {liProfile?.fullName || user.full_name}
+                  </span>
                   {cleanLinkedInUrl && (
                     <span
-                      className="d-inline-flex align-items-center justify-content-center rounded-1 text-white fw-extrabold"
-                      style={{ background: "#0a66c2", fontSize: "0.6rem", padding: "1px 4px" }}
+                      className="d-inline-flex align-items-center justify-content-center rounded-1 text-white fw-extrabold shrink-0"
+                      style={{ background: "#0a66c2", fontSize: "0.58rem", padding: "1px 4px" }}
                     >
                       in
                     </span>
@@ -3737,19 +4123,19 @@ export function StudentPortal({
                 </div>
                 <div
                   className="text-secondary text-truncate"
-                  style={{ fontSize: "0.7rem", maxWidth: "240px" }}
+                  style={{ fontSize: "0.66rem", maxWidth: "160px" }}
                 >
                   {displayHeadline}
                 </div>
-              </div>
+              </button>
 
               <button
                 type="button"
                 onClick={onLogout}
-                className="btn btn-sm btn-outline-dark rounded-pill px-3 d-inline-flex align-items-center gap-1.5 text-nowrap fw-semibold"
+                className="btn btn-sm btn-outline-dark sakuga-btn-outline rounded-pill d-inline-flex align-items-center gap-1.5 text-nowrap fw-semibold"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                Sign Out
+                <span>Sign Out</span>
               </button>
             </div>
           </div>
@@ -4029,15 +4415,46 @@ export function StudentPortal({
               </div>
             )}
 
+          {/* Inline Auto-Apply Error Banner */}
+          {autopilotError && (
+            <div className="bento-card rounded-2xl p-4 border border-rose-200 bg-rose-50/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-xs text-rose-950">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Auto-Apply blocked:</strong> {autopilotError}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {(!hasUploadedResume || !emailReady) && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("settings")}
+                    className="px-3.5 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Open Settings →
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAutopilotError(null)}
+                  className="p-1.5 rounded-full hover:bg-rose-100 text-rose-700 cursor-pointer"
+                  title="Dismiss"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Setup Alert Banner if missing Resume or Gmail */}
-          {(!profile.resume_filename || !emailReady) && activeTab !== "settings" && (
+          {(!hasUploadedResume || !emailReady) && activeTab !== "settings" && (
             <div className="bento-card rounded-2xl p-4 border-amber-200 bg-amber-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-2.5 text-xs text-amber-950">
                 <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span>
                   <strong>Complete setup for real auto-apply:</strong>{" "}
-                  {!profile.resume_filename && "Upload your PDF resume. "}
-                  {!emailReady && "Connect your Gmail App Password to send real HR emails."}
+                  {!hasUploadedResume && "Upload your PDF resume. "}
+                  {!emailReady && "Connect your Gmail App Password or Google OAuth to send real HR emails."}
                 </span>
               </div>
               <button
@@ -4137,7 +4554,9 @@ export function StudentPortal({
                     {submittedCount}
                   </div>
                   <div className="text-xs text-emerald-700 font-medium mt-1.5">
-                    Click to view submitted applications →
+                    {externalOpenedCount > 0
+                      ? `${externalOpenedCount} opened awaiting confirmation →`
+                      : "Click to view submitted applications →"}
                   </div>
                 </button>
 
@@ -6083,8 +6502,89 @@ export function StudentPortal({
                           className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#1d1d1f] hover:bg-black text-white text-xs font-semibold cursor-pointer"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
-                          Open Site &amp; Copy Cover Letter
+                          Open Site &amp; Mark Opened
                         </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {externalOpenedApps.length > 0 && (
+                <div className="bento-card rounded-3xl p-5 border border-amber-200 bg-gradient-to-br from-amber-50/80 via-white to-orange-50/40 space-y-3 min-w-0 max-w-full">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-800">
+                        <Clock className="w-3.5 h-3.5" /> Pending Confirmation (Opened) ({externalOpenedApps.length})
+                      </div>
+                      <p className="text-xs text-[#52525b] mt-0.5">
+                        You opened these external websites. Confirm only after submitting your application on their site — opened links do not count toward Applications Submitted until confirmed.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppFilter("external_opened");
+                        setActiveTab("applications");
+                      }}
+                      className="px-3.5 py-1.5 rounded-full bg-white border border-amber-300 text-xs font-bold text-amber-900 hover:bg-amber-50 cursor-pointer"
+                    >
+                      View All in Tracker →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                    {externalOpenedApps.slice(0, 6).map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl bg-white border border-amber-200/80 p-3.5 flex flex-col justify-between gap-2.5"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#1d1d1f] truncate">
+                              {item.company}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold whitespace-nowrap">
+                              Opened · Pending
+                            </span>
+                          </div>
+                          <div className="text-xs text-[#52525b] truncate mt-0.5">
+                            {item.role_title}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmingExternalApp({
+                                id: item.id,
+                                company: item.company,
+                                role_title: item.role_title,
+                                apply_url: item.apply_url,
+                              })
+                            }
+                            className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Confirm Submitted
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleReturnExternalToQueue(item.id, item.company)}
+                            className="px-2.5 py-1.5 rounded-xl bg-[#f5f5f7] hover:bg-black/10 text-[#1d1d1f] text-[11px] font-semibold cursor-pointer"
+                          >
+                            Not Submitted
+                          </button>
+                          {item.apply_url && (
+                            <a
+                              href={normalizeExternalUrl(item.apply_url)}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-2.5 py-1.5 rounded-xl bg-white border border-black/10 text-[11px] font-semibold text-[#1d1d1f] text-decoration-none"
+                              title="Open site again"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -6445,8 +6945,22 @@ export function StudentPortal({
                                     : getPlatformLabel(job.source)}
                                 </span>
                                 {job.application_status && (
-                                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
-                                    {job.application_status}
+                                  <span
+                                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                                      job.application_status === "external_opened"
+                                        ? "bg-amber-100 text-amber-800"
+                                        : job.application_status === "queued"
+                                          ? "bg-[#f5f5f7] text-[#52525b]"
+                                          : job.application_status === "failed"
+                                            ? "bg-rose-100 text-rose-800"
+                                            : "bg-emerald-50 text-emerald-700"
+                                    }`}
+                                  >
+                                    {job.application_status === "external_opened"
+                                      ? "Opened · Pending"
+                                      : VERIFIED_SUBMITTED_STATUSES.has(job.application_status)
+                                        ? `✓ ${job.application_status}`
+                                        : job.application_status}
                                   </span>
                                 )}
                               </div>
@@ -6608,53 +7122,167 @@ export function StudentPortal({
                       })()}
 
                       {/* Primary Action Bar */}
-                      <div className="flex flex-wrap items-center gap-2.5 pt-2">
-                        {activeJob.source === "campus_drive" ? (
-                          <button
-                            onClick={() => handleJobApply(activeJob, "applied")}
-                            className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white cursor-pointer"
-                          >
-                            <Building2 className="w-4 h-4" />
-                            Apply Directly with Resume
-                          </button>
-                        ) : (
-                          <>
-                            {activeJob.apply_url && (
-                              <a
-                                href={activeJob.apply_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-2 px-5 py-3 rounded-full btn-editorial text-xs font-semibold text-decoration-none"
-                              >
-                                Open Job &amp; Apply <ExternalLink className="w-3.5 h-3.5" />
-                              </a>
+                      {(() => {
+                        const matchingJobApp = applications.find(
+                          (a) =>
+                            a.company.toLowerCase() === activeJob.company.toLowerCase() &&
+                            a.role_title.toLowerCase() === activeJob.title.toLowerCase()
+                        );
+                        const isJobVerifiedApplied =
+                          (matchingJobApp && isVerifiedSubmittedApp(matchingJobApp)) ||
+                          Boolean(
+                            activeJob.application_status &&
+                              VERIFIED_SUBMITTED_STATUSES.has(activeJob.application_status)
+                          );
+                        const isJobExternalOpened =
+                          matchingJobApp?.status === "external_opened" ||
+                          activeJob.application_status === "external_opened";
+                        const jobCoverText = buildCoverLetterForJob(activeJob);
+
+                        return (
+                          <div className="space-y-2.5 pt-2">
+                            {activeJob.source === "campus_drive" && !hasUploadedResume && (
+                              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  Upload your resume (PDF/DOCX) in Settings before applying directly to Campus Drives.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab("settings")}
+                                  className="font-bold underline cursor-pointer shrink-0"
+                                >
+                                  Upload Resume →
+                                </button>
+                              </div>
                             )}
-                            <button
-                              onClick={() => handleJobApply(activeJob, "applied")}
-                              className="inline-flex items-center gap-1.5 px-5 py-3 rounded-full btn-indigo text-xs font-semibold cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-4 h-4" /> Mark as Applied
-                            </button>
-                            <button
-                              onClick={() => handleJobApply(activeJob, "queued")}
-                              className="px-4 py-3 rounded-full bg-[#f5f5f7] hover:bg-black/10 text-xs font-semibold text-[#1d1d1f] cursor-pointer"
-                            >
-                              Save to Queue
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAtsTargetJobId(activeJob.id);
-                            setActiveTab("ats");
-                          }}
-                          className="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-xs font-extrabold text-indigo-700 transition cursor-pointer shadow-2xs"
-                        >
-                          <Sparkles className="w-4 h-4 text-indigo-600" />
-                          🎯 Check ATS Score &amp; Tailor Resume
-                        </button>
-                      </div>
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              {activeJob.source === "campus_drive" ? (
+                                isJobVerifiedApplied ? (
+                                  <span className="inline-flex items-center gap-1.5 px-5 py-3 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-700">
+                                    <CheckCircle2 className="w-4 h-4" /> ✓ Applied (Verified)
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleJobApply(activeJob, "applied")}
+                                    className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white cursor-pointer"
+                                  >
+                                    <Building2 className="w-4 h-4" />
+                                    Apply Directly with Resume
+                                  </button>
+                                )
+                              ) : isJobVerifiedApplied ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1.5 px-5 py-3 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-700">
+                                    <CheckCircle2 className="w-4 h-4" /> ✓ Applied (Verified)
+                                  </span>
+                                  {activeJob.apply_url && (
+                                    <a
+                                      href={normalizeExternalUrl(activeJob.apply_url)}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-2 px-4 py-3 rounded-full bg-[#f5f5f7] hover:bg-black/10 text-xs font-semibold text-[#1d1d1f] text-decoration-none"
+                                    >
+                                      View Listing <ExternalLink className="w-3.5 h-3.5" />
+                                    </a>
+                                  )}
+                                </>
+                              ) : isJobExternalOpened ? (
+                                <>
+                                  {activeJob.apply_url && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void launchExternalSiteApply({
+                                          applicationId: matchingJobApp?.id || 0,
+                                          jobId: activeJob.id,
+                                          company: activeJob.company,
+                                          roleTitle: activeJob.title,
+                                          applyUrl: activeJob.apply_url,
+                                          atsPlatform: getPlatformLabel(activeJob.source),
+                                          coverLetter: jobCoverText,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-2 px-4 py-3 rounded-full bg-[#f5f5f7] hover:bg-black/10 text-xs font-semibold text-[#1d1d1f] cursor-pointer"
+                                    >
+                                      Open Site Again <ExternalLink className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmingExternalApp({
+                                        id: matchingJobApp?.id || 0,
+                                        jobId: activeJob.id,
+                                        company: activeJob.company,
+                                        role_title: activeJob.title,
+                                        apply_url: activeJob.apply_url,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-5 py-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="w-4 h-4" /> Confirm Submitted
+                                  </button>
+                                  {matchingJobApp && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleReturnExternalToQueue(
+                                          matchingJobApp.id,
+                                          activeJob.company
+                                        )
+                                      }
+                                      className="px-4 py-3 rounded-full bg-[#f5f5f7] hover:bg-black/10 text-xs font-semibold text-[#1d1d1f] cursor-pointer"
+                                    >
+                                      Not Submitted / Return to Queue
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  {activeJob.apply_url && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void launchExternalSiteApply({
+                                          applicationId: matchingJobApp?.id || 0,
+                                          jobId: activeJob.id,
+                                          company: activeJob.company,
+                                          roleTitle: activeJob.title,
+                                          applyUrl: activeJob.apply_url,
+                                          atsPlatform: getPlatformLabel(activeJob.source),
+                                          coverLetter: jobCoverText,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-2 px-5 py-3 rounded-full btn-editorial text-xs font-semibold cursor-pointer"
+                                    >
+                                      Open Job &amp; Apply <ExternalLink className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleJobApply(activeJob, "queued")}
+                                    className="px-4 py-3 rounded-full bg-[#f5f5f7] hover:bg-black/10 text-xs font-semibold text-[#1d1d1f] cursor-pointer"
+                                  >
+                                    Save to Queue
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAtsTargetJobId(activeJob.id);
+                                  setActiveTab("ats");
+                                }}
+                                className="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-xs font-extrabold text-indigo-700 transition cursor-pointer shadow-2xs"
+                              >
+                                <Sparkles className="w-4 h-4 text-indigo-600" />
+                                🎯 Check ATS Score &amp; Tailor Resume
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                 </div>
@@ -6732,8 +7360,20 @@ export function StudentPortal({
                         <div className="flex items-center gap-2 flex-wrap">
                           <h3 className="font-bold text-[#1d1d1f] text-sm">{c.company}</h3>
                           {c.application_status && (
-                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
-                              {c.application_status}
+                            <span
+                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                                c.application_status === "external_opened"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : c.application_status === "queued"
+                                    ? "bg-[#f5f5f7] text-[#52525b]"
+                                    : c.application_status === "failed"
+                                      ? "bg-rose-100 text-rose-800"
+                                      : "bg-emerald-50 text-emerald-700"
+                              }`}
+                            >
+                              {c.application_status === "external_opened"
+                                ? "Opened · Pending"
+                                : c.application_status}
                             </span>
                           )}
                         </div>
@@ -6933,8 +7573,9 @@ export function StudentPortal({
                     {applications
                       .filter(
                         (a) =>
-                          ["interview", "offer", "placed"].includes(a.status) ||
-                          Boolean(a.interview_round)
+                          Boolean(a.verified_submission) &&
+                          (["interview", "offer", "placed"].includes(a.status) ||
+                            Boolean(a.interview_round))
                       )
                       .slice(0, 6)
                       .map((iv) => {
@@ -7012,6 +7653,10 @@ export function StudentPortal({
                 {[
                   { id: "all", label: `All Applications (${totalTrackedAppsCount})` },
                   { id: "submitted", label: `Submitted (${submittedCount})` },
+                  {
+                    id: "external_opened",
+                    label: `Pending Confirmation (${externalOpenedCount})`,
+                  },
                   { id: "replied", label: `HR Replied (${repliedCount})` },
                   { id: "interviews", label: `Interviews (${interviewCount})` },
                   { id: "offers", label: `Offers / Placed (${offerCount})` },
@@ -7037,13 +7682,25 @@ export function StudentPortal({
 
               {(() => {
                 const visibleApps = applications.filter((a) => {
-                  if (appFilter === "submitted")
-                    return ["applied", "replied", "interview", "offer", "placed"].includes(a.status);
+                  if (appFilter === "submitted") return isVerifiedSubmittedApp(a);
+                  if (appFilter === "external_opened") return a.status === "external_opened";
                   if (appFilter === "replied")
-                    return a.hr_replied || ["replied", "interview", "offer", "placed"].includes(a.status);
+                    return (
+                      Boolean(a.verified_submission) &&
+                      (a.hr_replied ||
+                        ["replied", "interview", "offer", "placed"].includes(a.status))
+                    );
                   if (appFilter === "interviews")
-                    return ["interview", "offer", "placed"].includes(a.status) || Boolean(a.interview_round);
-                  if (appFilter === "offers") return ["offer", "placed"].includes(a.status);
+                    return (
+                      Boolean(a.verified_submission) &&
+                      (["interview", "offer", "placed"].includes(a.status) ||
+                        Boolean(a.interview_round))
+                    );
+                  if (appFilter === "offers")
+                    return (
+                      Boolean(a.verified_submission) &&
+                      ["offer", "placed"].includes(a.status)
+                    );
                   if (appFilter === "queued") return a.status === "queued";
                   return true;
                 });
@@ -7212,16 +7869,56 @@ export function StudentPortal({
                                   className="max-w-full min-w-0 rounded-xl editorial-input px-2.5 py-1.5 text-xs"
                                 >
                                   <option value="queued">Queued</option>
+                                  <option value="external_opened">Opened (Pending Confirmation)</option>
                                   <option value="applied">Applied</option>
                                   <option value="replied">HR Replied</option>
                                   <option value="interview">Interview</option>
                                   <option value="offer">Offer</option>
                                   <option value="placed">Placed</option>
                                   <option value="rejected">Rejected</option>
+                                  <option value="failed">Failed</option>
+                                  <option value="skipped">Skipped</option>
                                 </select>
                               </td>
                               <td className="p-4">
                                 <div className="flex flex-wrap items-center gap-1.5">
+                                  {app.status === "external_opened" && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setConfirmingExternalApp({
+                                            id: app.id,
+                                            company: app.company,
+                                            role_title: app.role_title,
+                                            apply_url: app.apply_url,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                                      >
+                                        <CheckCircle2 className="w-3 h-3" /> Confirm Submitted
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleReturnExternalToQueue(app.id, app.company)
+                                        }
+                                        className="px-3 py-1.5 rounded-full bg-[#f5f5f7] hover:bg-black/10 text-[#1d1d1f] font-semibold cursor-pointer"
+                                      >
+                                        Not Submitted
+                                      </button>
+                                      {app.apply_url && (
+                                        <a
+                                          href={normalizeExternalUrl(app.apply_url)}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white border border-black/10 hover:bg-[#f5f5f7] text-[#1d1d1f] font-semibold text-decoration-none"
+                                        >
+                                          <ExternalLink className="w-3 h-3" /> Open Site
+                                        </a>
+                                      )}
+                                    </>
+                                  )}
                                   {app.status === "queued" && app.apply_url && (
                                     <button
                                       type="button"
@@ -7369,7 +8066,7 @@ export function StudentPortal({
                         />
                         {gmailLiveConnected
                           ? `Live Gmail Connected (${profile.smtp_user || profile.google_email || gmailConnectEmail || user.email})`
-                          : `Connect Your Real Gmail Inbox · Matched Across ${submittedCount || applications.length} Applied Jobs`}
+                          : `Connect Your Real Gmail Inbox · Matched Across ${submittedCount} Applied Jobs`}
                       </span>
                       <span className="px-2.5 py-0.5 rounded-full bg-[#f5f5f7] text-[#52525b] text-[10px] font-bold">
                         Auto-Detects Interviews, Offers &amp; Meeting Links
@@ -7939,7 +8636,7 @@ export function StudentPortal({
                                 aria-label="Matched application pipeline stage"
                                 className="max-w-full min-w-0 rounded-full editorial-input bg-white px-3 py-1.5 text-xs font-bold"
                               >
-                                <option value="submitted">Applied</option>
+                                <option value="applied">Applied</option>
                                 <option value="replied">HR Replied</option>
                                 <option value="interview">Interview Scheduled</option>
                                 <option value="offer">Offer Received</option>
@@ -8331,11 +9028,15 @@ export function StudentPortal({
                     <h3 className="text-sm font-bold text-[#1d1d1f]">
                       Real Email Sender (Gmail / SMTP)
                     </h3>
-                    {profile.smtp_verified && (
+                    {profile.smtp_verified ? (
                       <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">
                         Verified
                       </span>
-                    )}
+                    ) : profile.smtp_user && profile.has_smtp_pass ? (
+                      <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-full">
+                        Unverified — Test SMTP to send
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="grid grid-cols-3 gap-3">
@@ -8759,7 +9460,10 @@ export function StudentPortal({
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedContact(null)}
+                onClick={() => {
+                  setSelectedContact(null);
+                  setHrModalError(null);
+                }}
                 className="p-1.5 rounded-full hover:bg-[#f5f5f7] text-[#6e6e73] cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -8768,17 +9472,42 @@ export function StudentPortal({
 
             {!emailReady && (
               <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-950 flex items-center justify-between gap-2">
-                <span>Connect your Gmail App Password first to send real emails.</span>
+                <span>Connect your Gmail App Password or Google OAuth first to send real emails.</span>
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedContact(null);
+                    setHrModalError(null);
                     setActiveTab("settings");
                   }}
                   className="font-bold underline cursor-pointer shrink-0"
                 >
                   Setup Email
                 </button>
+              </div>
+            )}
+
+            {!hasUploadedResume && (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-950 flex items-center justify-between gap-2">
+                <span>Upload your resume (PDF/DOCX) before sending HR emails — attachments are mandatory.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedContact(null);
+                    setHrModalError(null);
+                    setActiveTab("settings");
+                  }}
+                  className="font-bold underline cursor-pointer shrink-0"
+                >
+                  Upload Resume
+                </button>
+              </div>
+            )}
+
+            {hrModalError && (
+              <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-900 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{hrModalError}</span>
               </div>
             )}
 
@@ -8836,9 +9565,9 @@ export function StudentPortal({
               </div>
               <div className="text-xs text-[#6e6e73] flex items-center gap-1.5">
                 <Paperclip className="w-3.5 h-3.5 text-indigo-600" />
-                {profile.resume_filename
+                {hasUploadedResume
                   ? `Attachment: ${profile.resume_filename}`
-                  : "No resume uploaded yet"}
+                  : "No resume uploaded yet — upload required before sending"}
               </div>
             </div>
 
@@ -8855,7 +9584,10 @@ export function StudentPortal({
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedContact(null)}
+                onClick={() => {
+                  setSelectedContact(null);
+                  setHrModalError(null);
+                }}
                 className="px-4 py-2 rounded-full bg-[#f5f5f7] text-xs font-semibold text-[#1d1d1f] cursor-pointer"
               >
                 Cancel
@@ -8863,7 +9595,7 @@ export function StudentPortal({
               <button
                 type="button"
                 onClick={handleSendDirectHrEmail}
-                disabled={sendingEmail || !emailReady}
+                disabled={sendingEmail || !emailReady || !hasUploadedResume}
                 className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full btn-indigo text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
@@ -9453,12 +10185,68 @@ export function StudentPortal({
           </div>
         </div>
       )}
+      {/* MODAL: Confirm External Website Submission */}
+      {confirmingExternalApp && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bento-card rounded-[28px] max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                  Confirm External Application
+                </div>
+                <h3 className="text-base font-extrabold text-[#1d1d1f] mt-0.5">
+                  Did you submit your application on {confirmingExternalApp.company}&apos;s website?
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmingExternalApp(null)}
+                className="p-1.5 rounded-full hover:bg-[#f5f5f7] text-[#6e6e73] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-[#f5f5f7] p-3.5 text-xs space-y-1">
+              <div className="font-bold text-[#1d1d1f]">{confirmingExternalApp.company}</div>
+              <div className="text-[#52525b]">{confirmingExternalApp.role_title}</div>
+            </div>
+
+            <p className="text-xs text-[#52525b] leading-relaxed">
+              Only confirm if you completed and submitted the form on their external portal. This will count as a verified submission in your tracker.
+            </p>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={confirmingExternalBusy}
+                onClick={() => setConfirmingExternalApp(null)}
+                className="px-4 py-2 rounded-full bg-[#f5f5f7] text-xs font-semibold text-[#1d1d1f] cursor-pointer"
+              >
+                Not Yet
+              </button>
+              <button
+                type="button"
+                disabled={confirmingExternalBusy}
+                onClick={() => void handleConfirmExternalSubmitted()}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {confirmingExternalBusy ? "Confirming..." : "Yes, Confirm Submitted"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Live Viral Multi-Colored AI Agent Cursor Swarm Overlay */}
       <AgentSwarmOverlay
         active={swarmActive}
         summaryText={swarmSummary}
         totalTargetCount={swarmTargetCount || Math.max(totalUnapplied, jobs.length)}
         completedCount={swarmCompletedCount}
+        queuedExternalCount={swarmQueuedExternalCount}
+        errorMessage={swarmError}
         planBadge={subscriptionInfo?.planId}
         onClose={() => setSwarmActive(false)}
         targets={[

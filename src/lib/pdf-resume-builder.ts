@@ -405,29 +405,41 @@ export interface CandidateResumeAttachment {
   source: "disk" | "blob" | "synthesized";
 }
 
-/**
- * 3-tier resolver:
- * 1. Checks disk `RESUMES_DIR` or `profile.resume_path`
- * 2. Checks SQLite `student_profiles.resume_blob`
- * 3. Synthesizes a valid, clean, multi-line downloadable `%PDF-1.4` binary document
- */
-export function resolveCandidateResumeAttachment(
+export type RequiredResumeResult =
+  | {
+      ok: true;
+      bytes: Buffer;
+      content: Buffer;
+      filename: string;
+      contentType: string;
+      path?: string;
+      source: "disk" | "blob" | "vault_text";
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+function tryResolveDiskResume(
   targetId: number,
-  profile: StudentProfileData | null,
-  fallbackUser?: Partial<SessionUser> | null
-): CandidateResumeAttachment {
-  // 1. Check disk
+  profile: StudentProfileData | null
+): { bytes: Buffer; filename: string; contentType: string; path: string } | null {
   const candidateDiskPaths: string[] = [];
   if (profile?.resume_path) {
     candidateDiskPaths.push(profile.resume_path);
+    if (!path.isAbsolute(profile.resume_path)) {
+      candidateDiskPaths.push(path.join(process.cwd(), profile.resume_path));
+    }
     const base = path.basename(profile.resume_path.replace(/\\/g, "/"));
     if (base) {
       candidateDiskPaths.push(path.join(RESUMES_DIR, base));
     }
   }
-  if (profile?.resume_filename) {
+  if (profile?.resume_filename && profile.resume_filename.trim()) {
     const safeName = profile.resume_filename.replace(/[^a-zA-Z0-9._-]/g, "_");
-    candidateDiskPaths.push(path.join(RESUMES_DIR, `student_${targetId}_${safeName}`));
+    if (safeName) {
+      candidateDiskPaths.push(path.join(RESUMES_DIR, `student_${targetId}_${safeName}`));
+    }
   }
 
   for (const diskPath of candidateDiskPaths) {
@@ -436,25 +448,32 @@ export function resolveCandidateResumeAttachment(
         const stat = fs.statSync(diskPath);
         if (stat.isFile() && stat.size > 0) {
           const bytes = fs.readFileSync(diskPath);
-          const filename =
-            (profile?.resume_filename || path.basename(diskPath)).replace(
-              /[^a-zA-Z0-9._-]/g,
-              "_"
-            ) || "resume.pdf";
-          return {
-            bytes,
-            filename,
-            contentType: getMimeTypeForFilename(filename),
-            source: "disk",
-          };
+          if (bytes.byteLength > 0) {
+            const filename =
+              (profile?.resume_filename || path.basename(diskPath)).replace(
+                /[^a-zA-Z0-9._-]/g,
+                "_"
+              ) || "resume.pdf";
+            return {
+              bytes,
+              filename,
+              contentType: getMimeTypeForFilename(filename),
+              path: diskPath,
+            };
+          }
         }
       }
     } catch {
       // Continue to next resolution tier
     }
   }
+  return null;
+}
 
-  // 2. Check SQLite student_profiles.resume_blob
+function tryResolveBlobResume(
+  targetId: number,
+  profile: StudentProfileData | null
+): { bytes: Buffer; filename: string; contentType: string } | null {
   try {
     const db = getDb();
     const blobRow = db
@@ -465,20 +484,118 @@ export function resolveCandidateResumeAttachment(
 
     if (blobRow?.resume_blob && blobRow.resume_blob.byteLength > 0) {
       const bytes = Buffer.from(blobRow.resume_blob);
-      const rawFilename =
-        blobRow.resume_filename || profile?.resume_filename || "resume.pdf";
-      const safeFilename =
-        rawFilename.replace(/[^a-zA-Z0-9._-]/g, "_") || "resume.pdf";
+      if (bytes.byteLength > 0) {
+        const rawFilename =
+          blobRow.resume_filename || profile?.resume_filename || "resume.pdf";
+        const safeFilename =
+          rawFilename.replace(/[^a-zA-Z0-9._-]/g, "_") || "resume.pdf";
 
-      return {
-        bytes,
-        filename: safeFilename,
-        contentType: getMimeTypeForFilename(safeFilename),
-        source: "blob",
-      };
+        return {
+          bytes,
+          filename: safeFilename,
+          contentType: getMimeTypeForFilename(safeFilename),
+        };
+      }
     }
   } catch {
-    // Column might not exist yet — fall through to synthesis
+    // Column might not exist yet — fall through
+  }
+  return null;
+}
+
+/**
+ * Strict fail-closed resume resolver for email sending & application submission:
+ * 1. Non-empty readable disk file (`stat.size > 0` & `byteLength > 0`)
+ * 2. Non-empty SQLite `student_profiles.resume_blob` (`byteLength > 0`)
+ * 3. Cold serverless fallback ONLY when user genuinely uploaded a resume earlier:
+ *    `profile.resume_filename.trim().length > 0 && profile.resume_text.trim().length >= 50`
+ * 4. Otherwise FAILS CLOSED (never synthesizes a stub PDF for missing/empty resumes).
+ */
+export function resolveRequiredResumeAttachment(
+  targetId: number,
+  profile: StudentProfileData | null,
+  fallbackUser?: Partial<SessionUser> | null
+): RequiredResumeResult {
+  const disk = tryResolveDiskResume(targetId, profile);
+  if (disk) {
+    return {
+      ok: true,
+      bytes: disk.bytes,
+      content: disk.bytes,
+      filename: disk.filename,
+      contentType: disk.contentType,
+      path: disk.path,
+      source: "disk",
+    };
+  }
+
+  const blob = tryResolveBlobResume(targetId, profile);
+  if (blob) {
+    return {
+      ok: true,
+      bytes: blob.bytes,
+      content: blob.bytes,
+      filename: blob.filename,
+      contentType: blob.contentType,
+      source: "blob",
+    };
+  }
+
+  const hasFilename = Boolean(profile?.resume_filename && profile.resume_filename.trim().length > 0);
+  const hasResumeText = Boolean(profile?.resume_text && profile.resume_text.trim().length >= 50);
+  if (hasFilename && hasResumeText) {
+    const bytes = synthesizeCandidateResumePdf(profile, fallbackUser);
+    if (bytes.byteLength > 0) {
+      const filename = normalizePdfFilename(
+        profile?.resume_filename,
+        profile?.full_name || fallbackUser?.full_name || "Candidate"
+      );
+      return {
+        ok: true,
+        bytes,
+        content: bytes,
+        filename,
+        contentType: "application/pdf",
+        source: "vault_text",
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    error: "No uploaded resume found. Please upload your resume (PDF/DOCX) before sending applications.",
+  };
+}
+
+/**
+ * 3-tier resolver (legacy permissive version for preview/test routes):
+ * 1. Checks disk `RESUMES_DIR` or `profile.resume_path`
+ * 2. Checks SQLite `student_profiles.resume_blob`
+ * 3. Synthesizes a valid, clean, multi-line downloadable `%PDF-1.4` binary document
+ */
+export function resolveCandidateResumeAttachment(
+  targetId: number,
+  profile: StudentProfileData | null,
+  fallbackUser?: Partial<SessionUser> | null
+): CandidateResumeAttachment {
+  const disk = tryResolveDiskResume(targetId, profile);
+  if (disk) {
+    return {
+      bytes: disk.bytes,
+      filename: disk.filename,
+      contentType: disk.contentType,
+      source: "disk",
+    };
+  }
+
+  const blob = tryResolveBlobResume(targetId, profile);
+  if (blob) {
+    return {
+      bytes: blob.bytes,
+      filename: blob.filename,
+      contentType: blob.contentType,
+      source: "blob",
+    };
   }
 
   // 3. Synthesize spec-compliant PDF 1.4 binary

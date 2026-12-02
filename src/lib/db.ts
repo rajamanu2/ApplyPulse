@@ -15,11 +15,26 @@ export const DATA_DIR = process.env.DATA_DIR
 export const RESUMES_DIR = path.join(DATA_DIR, "resumes");
 const DB_PATH = path.join(DATA_DIR, "portal.db");
 
+export const SUBMITTED_STATUSES = [
+  "applied",
+  "replied",
+  "interview",
+  "offer",
+  "placed",
+] as const;
+export const SUBMITTED_STATUSES_SET = new Set<string>(SUBMITTED_STATUSES);
+export const VERIFIED_SUBMITTED_SQL =
+  "status IN ('applied', 'replied', 'interview', 'offer', 'placed') AND verified_submission = 1";
+export function verifiedSubmittedSql(alias?: string): string {
+  const p = alias ? `${alias}.` : "";
+  return `${p}status IN ('applied', 'replied', 'interview', 'offer', 'placed') AND ${p}verified_submission = 1`;
+}
+
 declare global {
   // eslint-disable-next-line no-var
   var __apcPortalDb: DatabaseSync | undefined;
   // eslint-disable-next-line no-var
-  var __apcPortalDbMigratedV22: boolean | undefined;
+  var __apcPortalDbMigratedV23: boolean | undefined;
 }
 
 function applyRealtimePragmas(db: DatabaseSync) {
@@ -33,12 +48,12 @@ function applyRealtimePragmas(db: DatabaseSync) {
 
 export function getDb(): DatabaseSync {
   if (globalThis.__apcPortalDb) {
-    if (!globalThis.__apcPortalDbMigratedV22) {
+    if (!globalThis.__apcPortalDbMigratedV23) {
       applyRealtimePragmas(globalThis.__apcPortalDb);
       initSchema(globalThis.__apcPortalDb);
       runMigrations(globalThis.__apcPortalDb);
       seedInitialData(globalThis.__apcPortalDb);
-      globalThis.__apcPortalDbMigratedV22 = true;
+      globalThis.__apcPortalDbMigratedV23 = true;
     }
     return globalThis.__apcPortalDb;
   }
@@ -79,7 +94,7 @@ export function getDb(): DatabaseSync {
   seedInitialData(db);
 
   globalThis.__apcPortalDb = db;
-  globalThis.__apcPortalDbMigratedV22 = true;
+  globalThis.__apcPortalDbMigratedV23 = true;
   return db;
 }
 
@@ -198,6 +213,10 @@ function initSchema(db: DatabaseSync) {
       cover_letter TEXT DEFAULT '',
       email_subject TEXT DEFAULT '',
       status TEXT NOT NULL DEFAULT 'queued',
+      verified_submission INTEGER NOT NULL DEFAULT 0,
+      email_message_id TEXT NOT NULL DEFAULT '',
+      external_confirmed_at TEXT NOT NULL DEFAULT '',
+      opened_at TEXT NOT NULL DEFAULT '',
       apply_url TEXT DEFAULT '',
       recipient_email TEXT DEFAULT '',
       delivery_note TEXT DEFAULT '',
@@ -320,6 +339,19 @@ function initSchema(db: DatabaseSync) {
       completed_at TEXT DEFAULT '',
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS page_views (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      visitor_id TEXT NOT NULL,
+      path TEXT NOT NULL,
+      referrer TEXT DEFAULT '',
+      utm_source TEXT DEFAULT '',
+      utm_medium TEXT DEFAULT '',
+      utm_campaign TEXT DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      user_id INTEGER DEFAULT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
   `);
 }
 
@@ -376,6 +408,29 @@ function runMigrations(db: DatabaseSync) {
   safeAlter("ALTER TABLE student_profiles ADD COLUMN google_gmail_connected INTEGER DEFAULT 0");
   safeAlter("ALTER TABLE users ADD COLUMN google_sub TEXT DEFAULT ''");
   safeAlter("ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT ''");
+
+  // V23 Verified Submission columns on applications (added idempotently via PRAGMA table_info before index & V23 migration)
+  try {
+    const appCols = new Set(
+      (db.prepare("PRAGMA table_info(applications)").all() as Array<{ name?: string }>).map((c) =>
+        String(c.name || "")
+      )
+    );
+    if (!appCols.has("verified_submission")) {
+      db.exec("ALTER TABLE applications ADD COLUMN verified_submission INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!appCols.has("email_message_id")) {
+      db.exec("ALTER TABLE applications ADD COLUMN email_message_id TEXT NOT NULL DEFAULT ''");
+    }
+    if (!appCols.has("external_confirmed_at")) {
+      db.exec("ALTER TABLE applications ADD COLUMN external_confirmed_at TEXT NOT NULL DEFAULT ''");
+    }
+    if (!appCols.has("opened_at")) {
+      db.exec("ALTER TABLE applications ADD COLUMN opened_at TEXT NOT NULL DEFAULT ''");
+    }
+  } catch {
+    // ignore if applications table not yet created
+  }
 
   try {
     db.exec("UPDATE student_profiles SET daily_limit = 100 WHERE daily_limit <= 15;");
@@ -489,18 +544,35 @@ function runMigrations(db: DatabaseSync) {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS page_views (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      visitor_id TEXT NOT NULL,
+      path TEXT NOT NULL,
+      referrer TEXT DEFAULT '',
+      utm_source TEXT DEFAULT '',
+      utm_medium TEXT DEFAULT '',
+      utm_campaign TEXT DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      user_id INTEGER DEFAULT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_users_role_center ON users(role, center);
     CREATE INDEX IF NOT EXISTS idx_apps_student ON applications(student_id);
     CREATE INDEX IF NOT EXISTS idx_apps_status ON applications(status);
     CREATE INDEX IF NOT EXISTS idx_apps_replied ON applications(hr_replied);
     CREATE INDEX IF NOT EXISTS idx_apps_applied_at ON applications(applied_at);
     CREATE INDEX IF NOT EXISTS idx_apps_student_applied_at ON applications(student_id, applied_at);
+    CREATE INDEX IF NOT EXISTS idx_apps_student_status_verified ON applications(student_id, status, verified_submission);
     CREATE INDEX IF NOT EXISTS idx_gmail_student_received ON gmail_messages(student_id, received_at DESC);
     CREATE INDEX IF NOT EXISTS idx_subs_user_status ON subscriptions(user_id, status);
     CREATE INDEX IF NOT EXISTS idx_payments_user ON payment_transactions(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_drips_student_status ON followup_drips(student_id, status);
     CREATE INDEX IF NOT EXISTS idx_iv_progress_user ON interview_stage_progress(user_id, level);
     CREATE INDEX IF NOT EXISTS idx_iv_sessions_user ON interview_sessions(user_id, started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_page_views_created ON page_views(created_at);
+    CREATE INDEX IF NOT EXISTS idx_page_views_path ON page_views(path, created_at);
+    CREATE INDEX IF NOT EXISTS idx_page_views_visitor ON page_views(visitor_id, created_at);
 
     DROP TABLE IF EXISTS call_sessions;
     DROP TABLE IF EXISTS call_copilot_settings;
@@ -551,23 +623,64 @@ function runMigrations(db: DatabaseSync) {
   // Migration V22: Purge 100% of legacy bulk-seeded fake applications and simulated inbox replies
   try {
     const versionRow = db.prepare("PRAGMA user_version").get() as { user_version: number } | undefined;
-    const currentVersion = versionRow?.user_version || 0;
+    let currentVersion = versionRow?.user_version || 0;
     if (currentVersion < 22) {
       db.exec(`
         DELETE FROM gmail_messages;
         DELETE FROM applications;
         PRAGMA user_version = 22;
       `);
+      currentVersion = 22;
+    }
+
+    // Migration V23: Reconcile historical applications to verified_submission = 1 only where real proof exists,
+    // and purge legacy unverified / synthetic / non-canonical ('submitted') rows.
+    if (currentVersion < 23) {
+      db.exec(`
+        UPDATE applications
+        SET verified_submission = 1
+        WHERE status IN ('applied', 'replied', 'interview', 'offer', 'placed')
+          AND (
+            delivery_note LIKE 'Delivered %'
+            OR COALESCE(email_message_id, '') != ''
+            OR COALESCE(external_confirmed_at, '') != ''
+            OR delivery_note LIKE 'User confirmed external website submission%'
+            OR channel = 'campus_drive'
+          )
+          AND COALESCE(delivery_note, '') NOT LIKE '%simulated%'
+          AND COALESCE(delivery_note, '') NOT LIKE 'Auto-applied via%'
+          AND COALESCE(delivery_note, '') NOT LIKE '%logged in ApplyPulse%'
+          AND COALESCE(delivery_note, '') NOT LIKE 'Tracked via 1-click assisted apply%'
+          AND COALESCE(delivery_note, '') != 'Auto-detected from Gmail Inbox'
+          AND COALESCE(delivery_note, '') != 'Real-Time Gmail HR Reply Sync'
+          AND COALESCE(meeting_link, '') NOT LIKE '%meet.google.com/apc-%'
+          AND COALESCE(reply_summary, '') NOT LIKE '%meet.google.com/apc-%';
+
+        DELETE FROM applications
+        WHERE delivery_note LIKE 'Auto-applied via%'
+           OR delivery_note LIKE '%logged in ApplyPulse%'
+           OR delivery_note LIKE 'Tracked via 1-click assisted apply%'
+           OR delivery_note = 'Auto-detected from Gmail Inbox'
+           OR delivery_note = 'Real-Time Gmail HR Reply Sync'
+           OR delivery_note LIKE '%simulated%'
+           OR reply_summary LIKE '%meet.google.com/apc-%'
+           OR meeting_link LIKE '%meet.google.com/apc-%'
+           OR status = 'submitted'
+           OR (status IN ('applied', 'replied', 'interview', 'offer', 'placed') AND verified_submission = 0);
+
+        PRAGMA user_version = 23;
+      `);
     }
   } catch (err) {
-    console.error("Migration V22 purge error:", err);
+    console.error("Migration V22/V23 purge error:", err);
   }
 
-  // Ongoing guard: delete any synthetic rows (legacy seed tags, simulated recruiter replies)
+  // Ongoing guard: delete any synthetic rows (legacy seed tags, simulated recruiter replies, non-canonical status)
   try {
     db.exec(`
       DELETE FROM jobs
-      WHERE external_id LIKE 'campus-%'
+      WHERE external_id GLOB 'campus-[0-9]'
+         OR external_id GLOB 'campus-[0-9][0-9]'
          OR external_id LIKE 'connector-%'
          OR external_id LIKE 'plat-%'
          OR external_id LIKE 'seed-%'
@@ -584,9 +697,12 @@ function runMigrations(db: DatabaseSync) {
 
       DELETE FROM applications
       WHERE delivery_note LIKE 'Auto-applied via%'
+         OR delivery_note LIKE '%logged in ApplyPulse%'
+         OR delivery_note LIKE 'Tracked via 1-click assisted apply%'
          OR delivery_note LIKE '%simulated%'
          OR reply_summary LIKE '%meet.google.com/apc-%'
-         OR meeting_link LIKE '%meet.google.com/apc-%';
+         OR meeting_link LIKE '%meet.google.com/apc-%'
+         OR status = 'submitted';
 
       DELETE FROM applications
       WHERE job_id IS NOT NULL

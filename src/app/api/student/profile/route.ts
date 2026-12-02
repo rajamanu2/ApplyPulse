@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser, setSessionCookie } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { getStudentProfileById, safeJsonArray } from "@/lib/job-engine";
-import { encryptSecret } from "@/lib/crypto";
+import { encryptSecret, decryptSecret } from "@/lib/crypto";
 import {
   sanitizeLinkedInUrl,
   syncLinkedInProfileForStudent,
@@ -224,6 +224,40 @@ export async function PATCH(request: Request) {
 
     if (user.role === "student") {
       db.prepare("INSERT OR IGNORE INTO student_profiles (user_id) VALUES (?)").run(user.id);
+      const prevSmtpRow = db
+        .prepare(
+          "SELECT smtp_host, smtp_port, smtp_user, smtp_pass, smtp_verified FROM student_profiles WHERE user_id = ? LIMIT 1"
+        )
+        .get(user.id) as
+        | {
+            smtp_host?: string;
+            smtp_port?: number;
+            smtp_user?: string;
+            smtp_pass?: string;
+            smtp_verified?: number;
+          }
+        | undefined;
+
+      const prevHost = String(prevSmtpRow?.smtp_host || "smtp.gmail.com").trim();
+      const prevPort = Number(prevSmtpRow?.smtp_port || 587);
+      const prevUser = String(prevSmtpRow?.smtp_user || "").trim();
+      const prevPass = prevSmtpRow?.smtp_pass
+        ? decryptSecret(String(prevSmtpRow.smtp_pass))
+        : "";
+
+      const smtpHostChanged =
+        body.smtp_host !== undefined && String(body.smtp_host).trim() !== prevHost;
+      const smtpPortChanged =
+        typeof body.smtp_port === "number" && body.smtp_port !== prevPort;
+      const smtpUserChanged =
+        body.smtp_user !== undefined && String(body.smtp_user).trim() !== prevUser;
+      const smtpPassChanged =
+        typeof body.smtp_pass === "string" &&
+        body.smtp_pass !== "" &&
+        body.smtp_pass !== prevPass;
+      const smtpCredsChanged =
+        smtpHostChanged || smtpPortChanged || smtpUserChanged || smtpPassChanged;
+
       db.prepare(
         `UPDATE student_profiles
          SET headline = COALESCE(?, headline),
@@ -240,6 +274,7 @@ export async function PATCH(request: Request) {
              smtp_port = COALESCE(?, smtp_port),
              smtp_user = COALESCE(?, smtp_user),
              smtp_pass = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE smtp_pass END,
+             smtp_verified = CASE WHEN ? = 1 THEN 0 ELSE smtp_verified END,
              email_subject_template = COALESCE(?, email_subject_template),
              email_body_template = COALESCE(?, email_body_template),
              candidate_track = COALESCE(?, candidate_track),
@@ -277,6 +312,7 @@ export async function PATCH(request: Request) {
         body.smtp_pass ?? null,
         body.smtp_pass ?? null,
         body.smtp_pass ? encryptSecret(body.smtp_pass) : null,
+        smtpCredsChanged ? 1 : 0,
         body.email_subject_template ?? null,
         body.email_body_template ?? null,
         normalizedTrack,

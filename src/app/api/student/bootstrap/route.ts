@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb } from "@/lib/db";
+import { getDb, VERIFIED_SUBMITTED_SQL } from "@/lib/db";
 import {
   getStudentProfileById,
   safeJsonArray,
@@ -129,10 +129,10 @@ export async function GET() {
   const sentHrMap = new Map<number, string>();
   if (user.role === "student") {
     for (const r of appRows) {
-      if (r.job_id) {
+      if (r.job_id && !appliedJobMap.has(Number(r.job_id))) {
         appliedJobMap.set(Number(r.job_id), String(r.status));
       }
-      if (r.hr_contact_id) {
+      if (r.hr_contact_id && !sentHrMap.has(Number(r.hr_contact_id))) {
         sentHrMap.set(Number(r.hr_contact_id), String(r.status));
       }
     }
@@ -144,10 +144,11 @@ export async function GET() {
           .prepare(
             `SELECT
                COUNT(*) as total,
-               COALESCE(SUM(CASE WHEN status != 'queued' THEN 1 ELSE 0 END), 0) as submitted,
-               COALESCE(SUM(CASE WHEN hr_replied = 1 OR status IN ('replied', 'interview', 'offer', 'placed') THEN 1 ELSE 0 END), 0) as replied,
-               COALESCE(SUM(CASE WHEN status IN ('interview', 'offer', 'placed') OR interview_round != '' THEN 1 ELSE 0 END), 0) as interviews,
-               COALESCE(SUM(CASE WHEN status IN ('offer', 'placed') THEN 1 ELSE 0 END), 0) as offers,
+               COALESCE(SUM(CASE WHEN ${VERIFIED_SUBMITTED_SQL} THEN 1 ELSE 0 END), 0) as submitted,
+               COALESCE(SUM(CASE WHEN status = 'external_opened' THEN 1 ELSE 0 END), 0) as external_opened,
+               COALESCE(SUM(CASE WHEN (hr_replied = 1 OR status IN ('replied', 'interview', 'offer', 'placed')) AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as replied,
+               COALESCE(SUM(CASE WHEN (status IN ('interview', 'offer', 'placed') OR interview_round != '') AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as interviews,
+               COALESCE(SUM(CASE WHEN status IN ('offer', 'placed') AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as offers,
                COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0) as queued
              FROM applications`
           )
@@ -156,10 +157,11 @@ export async function GET() {
           .prepare(
             `SELECT
                COUNT(*) as total,
-               COALESCE(SUM(CASE WHEN status != 'queued' THEN 1 ELSE 0 END), 0) as submitted,
-               COALESCE(SUM(CASE WHEN hr_replied = 1 OR status IN ('replied', 'interview', 'offer', 'placed') THEN 1 ELSE 0 END), 0) as replied,
-               COALESCE(SUM(CASE WHEN status IN ('interview', 'offer', 'placed') OR interview_round != '' THEN 1 ELSE 0 END), 0) as interviews,
-               COALESCE(SUM(CASE WHEN status IN ('offer', 'placed') THEN 1 ELSE 0 END), 0) as offers,
+               COALESCE(SUM(CASE WHEN ${VERIFIED_SUBMITTED_SQL} THEN 1 ELSE 0 END), 0) as submitted,
+               COALESCE(SUM(CASE WHEN status = 'external_opened' THEN 1 ELSE 0 END), 0) as external_opened,
+               COALESCE(SUM(CASE WHEN (hr_replied = 1 OR status IN ('replied', 'interview', 'offer', 'placed')) AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as replied,
+               COALESCE(SUM(CASE WHEN (status IN ('interview', 'offer', 'placed') OR interview_round != '') AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as interviews,
+               COALESCE(SUM(CASE WHEN status IN ('offer', 'placed') AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as offers,
                COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0) as queued
              FROM applications
              WHERE student_id = ?`
@@ -170,6 +172,7 @@ export async function GET() {
   const appCounts = {
     total: Number(countRow?.total || 0),
     submitted: Number(countRow?.submitted || 0),
+    externalOpened: Number(countRow?.external_opened || 0),
     replied: Number(countRow?.replied || 0),
     interviews: Number(countRow?.interviews || 0),
     offers: Number(countRow?.offers || 0),
@@ -194,6 +197,10 @@ export async function GET() {
     cover_letter: String(r.cover_letter || ""),
     email_subject: String(r.email_subject || ""),
     status: String(r.status),
+    verified_submission: Boolean(r.verified_submission),
+    email_message_id: String(r.email_message_id || ""),
+    external_confirmed_at: String(r.external_confirmed_at || ""),
+    opened_at: String(r.opened_at || ""),
     apply_url: String(r.apply_url || ""),
     recipient_email: String(r.recipient_email || ""),
     delivery_note: String(r.delivery_note || ""),

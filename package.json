@@ -10,10 +10,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "node --test tests/*.test.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",
+    "@vercel/analytics": "^2.0.1",
     "bcryptjs": "^3.0.2",
     "bootstrap": "^5.3.9",
     "framer-motion": "^14.14.0",

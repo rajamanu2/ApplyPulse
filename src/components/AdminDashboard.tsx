@@ -30,9 +30,26 @@ import {
   Activity,
   GraduationCap,
   Mic,
+  Menu,
 } from "lucide-react";
 import type { SchedulerStatus, UserInfo } from "./StudentPortal";
 import { AgentSwarmOverlay } from "./AgentSwarmOverlay";
+import { ApplyPulseEmblem, SakugaActionButton } from "./SakugaNavEffects";
+
+const ADMIN_SUBMITTED_STATUSES = new Set([
+  "applied",
+  "replied",
+  "interview",
+  "offer",
+  "placed",
+]);
+
+function isAdminVerifiedSubmittedApp(app: {
+  status: string;
+  verified_submission?: boolean;
+}): boolean {
+  return Boolean(app.verified_submission) && ADMIN_SUBMITTED_STATUSES.has(app.status);
+}
 
 interface CenterStat {
   center: string;
@@ -65,6 +82,9 @@ interface AdminApplication {
   channel: string;
   match_score: number;
   status: string;
+  verified_submission?: boolean;
+  opened_at?: string;
+  external_confirmed_at?: string;
   delivery_note: string;
   hr_replied: boolean;
   reply_summary: string;
@@ -93,6 +113,7 @@ interface AdminOverviewData {
     totalHrContacts: number;
     totalApps: number;
     submittedApps?: number;
+    externalOpenedApps?: number;
     allCentersTotalApps?: number;
     allCentersSubmittedApps?: number;
     totalReplies: number;
@@ -211,6 +232,130 @@ interface RealtimeHealthInfo {
     lastRealtimeScanAt?: string;
     totalRuns?: number;
   };
+}
+
+interface AdminAnalyticsData {
+  ok: boolean;
+  days: number;
+  traffic: {
+    viewsToday: number;
+    views7d: number;
+    views30d: number;
+    viewsWindow: number;
+    viewsAllTime: number;
+    uniqueToday: number;
+    unique7d: number;
+    unique30d: number;
+    uniqueWindow: number;
+    uniqueAllTime: number;
+    topPages: { path: string; views: number; unique_visitors: number }[];
+    topSources: { source: string; views: number; unique_visitors: number }[];
+  };
+  signups: {
+    totalStudents: number;
+    joinedToday: number;
+    joined7d: number;
+    joined30d: number;
+    joinedWindow: number;
+    passoutStudentsCount: number;
+    workingProfessionalsCount: number;
+    recentStudents: {
+      id: number;
+      full_name: string;
+      email: string;
+      center: string;
+      college_branch: string;
+      created_at: string;
+      plan_id: string;
+      candidate_track: string;
+    }[];
+  };
+  revenue: {
+    mrrInr: number;
+    arrInr: number;
+    totalCollectedRevenueInr: number;
+    revenueTodayInr: number;
+    revenue7dInr: number;
+    revenue30dInr: number;
+    revenueWindowInr: number;
+    txAllTime: number;
+    txWindow: number;
+    paidSubscribers: number;
+    trialSubscribers: number;
+    studentFullAccessCount: number;
+    tierBreakdown?: {
+      student_full_access: number;
+      free_trial: number;
+      starter_899: number;
+      pro_1500: number;
+      ultimate_2500: number;
+    };
+    recentTransactions: {
+      id: number;
+      invoiceNo: string;
+      userId: number;
+      studentName?: string;
+      studentEmail?: string;
+      planId: string;
+      planName: string;
+      amountInr: number;
+      paymentMethod: string;
+      promoCode: string;
+      status: string;
+      createdAt: string;
+    }[];
+  };
+  growth?: {
+    viewsGrowthPct: number;
+    uniqueGrowthPct: number;
+    signupsGrowthPct: number;
+    revenueGrowthPct: number;
+  };
+  forecast?: {
+    projectedViews30d: number;
+    projectedSignups30d: number;
+    projectedNewPaid30d: number;
+    projectedRevenue30dInr: number;
+    projectedMrrNextMonthInr: number;
+    projectedArr12mInr: number;
+    forecastSeries: {
+      date: string;
+      projectedViews: number;
+      projectedSignups: number;
+      projectedRevenueInr: number;
+    }[];
+  };
+  subscribers?: {
+    userId: number;
+    fullName: string;
+    email: string;
+    center: string;
+    candidateTrack: string;
+    planId: string;
+    planName: string;
+    badge: string;
+    priceInr: number;
+    status: string;
+    startedAt: string;
+    expiresAt: string;
+    jobApplyLimit: number;
+    hrOutreachLimit: number;
+    jobsAppliedInCycle: number;
+    hrSentInCycle: number;
+    paymentMethod: string;
+  }[];
+  funnel: {
+    visitorToSignupPct: number;
+    signupToPaidPct: number;
+  };
+  dailySeries: {
+    date: string;
+    views: number;
+    uniqueVisitors: number;
+    signups: number;
+    revenueInr: number;
+    txCount: number;
+  }[];
 }
 
 function normalizeAdminSubApi(
@@ -528,6 +673,8 @@ export function AdminDashboard({
   const [swarmSummary, setSwarmSummary] = useState("");
   const [swarmTargetCount, setSwarmTargetCount] = useState<number>(0);
   const [swarmCompletedCount, setSwarmCompletedCount] = useState<number | null>(null);
+  const [swarmQueuedExternalCount, setSwarmQueuedExternalCount] = useState<number>(0);
+  const [swarmError, setSwarmError] = useState<string | null>(null);
   const [syncingJobs, setSyncingJobs] = useState(false);
   const [uploadingExcel, setUploadingExcel] = useState(false);
   const [uploadingStudents, setUploadingStudents] = useState(false);
@@ -545,6 +692,11 @@ export function AdminDashboard({
   } | null>(null);
   const [selectedStudentId, setSelectedStudentId] = useState<number | null>(null);
   const [subSummaryApi, setSubSummaryApi] = useState<Record<string, unknown> | null>(null);
+  const [analyticsData, setAnalyticsData] = useState<AdminAnalyticsData | null>(null);
+  const [analyticsDays, setAnalyticsDays] = useState<7 | 30 | 90>(30);
+  const [trendMetric, setTrendMetric] = useState<"views" | "signups" | "revenue">("views");
+  const [subSearch, setSubSearch] = useState("");
+  const [subTierFilter, setSubTierFilter] = useState<"all" | "paid" | "student_free" | "trial">("all");
   const [healthInfo, setHealthInfo] = useState<RealtimeHealthInfo | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [grantTarget, setGrantTarget] = useState<string>("center:ALL");
@@ -574,14 +726,22 @@ export function AdminDashboard({
   const loadOverview = useCallback(
     async (center = selectedCenter): Promise<AdminOverviewData | null> => {
       const qs = center !== "all" ? `?center=${encodeURIComponent(center)}` : "";
-      const [overviewRes, subsRes, healthRes] = await Promise.all([
+      const [overviewRes, subsRes, healthRes, analyticsRes] = await Promise.all([
         fetch(`/api/admin/overview${qs}`, { cache: "no-store" }),
         fetch("/api/admin/subscriptions", { cache: "no-store" }).catch(() => null),
         fetch("/api/health", { cache: "no-store" }).catch(() => null),
+        fetch(`/api/admin/analytics?days=${analyticsDays}`, { cache: "no-store" }).catch(() => null),
       ]);
       if (subsRes && subsRes.ok) {
         try {
           setSubSummaryApi((await subsRes.json()) as Record<string, unknown>);
+        } catch {
+          // ignore
+        }
+      }
+      if (analyticsRes && analyticsRes.ok) {
+        try {
+          setAnalyticsData((await analyticsRes.json()) as AdminAnalyticsData);
         } catch {
           // ignore
         }
@@ -600,7 +760,7 @@ export function AdminDashboard({
       }
       return null;
     },
-    [selectedCenter]
+    [selectedCenter, analyticsDays]
   );
 
   useEffect(() => {
@@ -820,6 +980,8 @@ export function AdminDashboard({
     const estTarget = estStudents * estPerStudent;
     setSwarmTargetCount(estTarget);
     setSwarmCompletedCount(null);
+    setSwarmQueuedExternalCount(0);
+    setSwarmError(null);
     setSwarmSummary(
       "Deploying AI agent swarm across all 5 RN Training Centres & 100+ Job Websites, Big Tech & Direct ATS..."
     );
@@ -831,32 +993,50 @@ export function AdminDashboard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ source: "all", category: "all" }),
       });
-      const json = await res.json();
-      if (res.ok) {
-        const fresh = await loadOverview();
-        const appliedNow = Number(json.totalAppliedNow ?? json.jobsMatched ?? 0);
-        const totalSubmittedAcrossCentres = Number(
-          fresh?.metrics.allCentersSubmittedApps ??
-            fresh?.metrics.allCentersTotalApps ??
-            fresh?.metrics.totalApps ??
-            appliedNow
-        );
-        const toastMsg =
-          appliedNow > 0
-            ? `⚡ 1-Click Auto-Apply Complete: +${appliedNow.toLocaleString()} new applications · ${totalSubmittedAcrossCentres.toLocaleString()} total applications submitted across all 5 RN Centres!`
-            : `✓ All jobs & HR contacts applied: ${totalSubmittedAcrossCentres.toLocaleString()} total applications submitted across all 5 RN Centres!`;
-        setSwarmCompletedCount(appliedNow > 0 ? appliedNow : estTarget);
-        setSwarmSummary(toastMsg);
-        notify(toastMsg, "success");
-        const elapsed = Date.now() - startedAt;
-        setTimeout(() => {
-          setSwarmActive(false);
-        }, Math.max(1200, 4200 - elapsed));
-      } else {
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.ok === false || json.resumeMissing) {
+        const errMsg = String(json.deliveryError || json.error || "Cohort run failed");
+        setSwarmError(errMsg);
         setSwarmActive(false);
-        notify(json.error || "Cohort run failed", "error");
+        notify(errMsg, "error");
+        return;
       }
+      const fresh = await loadOverview();
+      const appliedNow = Number(json.emailsSent ?? json.hrEmailsSent ?? json.totalAppliedNow ?? 0);
+      const extList = Array.isArray(json.externalQueue)
+        ? json.externalQueue
+        : Array.isArray(json.externalApplyQueue)
+          ? json.externalApplyQueue
+          : [];
+      const extQueuedNow = extList.length > 0 ? extList.length : Number(json.queueItemsAdded ?? 0);
+      const totalSubmittedAcrossCentres = Number(
+        fresh?.metrics.allCentersSubmittedApps ?? fresh?.metrics.submittedApps ?? 0
+      );
+      const warnMsg =
+        typeof json.deliveryError === "string" && json.deliveryError.trim()
+          ? json.deliveryError.trim()
+          : typeof json.error === "string" && json.error.trim()
+            ? json.error.trim()
+            : "";
+      const toastMsg =
+        appliedNow > 0
+          ? `⚡ 1-Click Auto-Apply Complete: +${appliedNow.toLocaleString()} verified applications · ${totalSubmittedAcrossCentres.toLocaleString()} total applications submitted across all 5 RN Centres!`
+          : warnMsg
+            ? warnMsg
+            : `Run Complete: 0 new verified submissions · ${totalSubmittedAcrossCentres.toLocaleString()} total applications submitted across all 5 RN Centres.`;
+      if (warnMsg) {
+        setSwarmError(warnMsg);
+      }
+      setSwarmCompletedCount(appliedNow);
+      setSwarmQueuedExternalCount(extQueuedNow);
+      setSwarmSummary(toastMsg);
+      notify(toastMsg, warnMsg ? "error" : appliedNow > 0 ? "success" : "info");
+      const elapsed = Date.now() - startedAt;
+      setTimeout(() => {
+        setSwarmActive(false);
+      }, Math.max(1200, 4200 - elapsed));
     } catch {
+      setSwarmError("Cohort run failed");
       setSwarmActive(false);
       notify("Cohort run failed", "error");
     } finally {
@@ -936,14 +1116,42 @@ export function AdminDashboard({
   }
 
   async function handleUpdateAppStatus(appId: number, status: string) {
-    const res = await fetch("/api/applications", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: appId, status }),
-    });
-    if (res.ok) {
-      notify(`Updated status to ${status}`, "info");
-      await loadOverview();
+    try {
+      const res = await fetch("/api/applications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: appId, status }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        notify(`Updated status to ${status}`, "info");
+        await loadOverview();
+        return;
+      }
+      if (res.status === 400 && json.code === "CONFIRMATION_REQUIRED") {
+        const confirmed =
+          typeof window !== "undefined" &&
+          window.confirm(
+            "This application has not been confirmed submitted yet. Confirm external submission now?"
+          );
+        if (!confirmed) return;
+        const retryRes = await fetch("/api/applications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: appId, status, confirmExternalSubmission: true }),
+        });
+        const retryJson = await retryRes.json().catch(() => ({}));
+        if (retryRes.ok) {
+          notify(`Confirmed & updated status to ${status}`, "success");
+          await loadOverview();
+        } else {
+          notify(retryJson.error || "Failed to confirm application status", "error");
+        }
+        return;
+      }
+      notify(json.error || "Failed to update status", "error");
+    } catch {
+      notify("Failed to update status", "error");
     }
   }
 
@@ -959,34 +1167,44 @@ export function AdminDashboard({
 
   return (
     <div className="min-h-screen max-w-[100vw] overflow-x-hidden bg-[#f5f5f7] flex flex-col">
-      {/* Apple Frosted White Bootstrap 5 Admin Navbar */}
-      <nav className="navbar navbar-expand-lg navbar-light navbar-editorial sticky-top py-2">
-        <div className="container-fluid px-4 lg:px-8 w-full">
+      {/* Apple Frosted White Bootstrap 5 Admin Navbar + Sakuga VFX Accents */}
+      <nav
+        className="navbar navbar-expand-lg navbar-light navbar-editorial sticky-top py-2 w-100 max-w-full"
+        aria-label="Admin navigation"
+      >
+        <div className="container-fluid px-3 px-sm-4 px-xl-5 w-full">
           <a
             href="#top"
             onClick={(e) => e.preventDefault()}
-            className="navbar-brand d-flex align-items-center gap-2.5 fw-bold text-nowrap text-dark"
+            className="navbar-brand sakuga-brand d-inline-flex align-items-center gap-2 fw-bold text-nowrap text-dark"
           >
-            <span
-              className="d-inline-flex align-items-center justify-content-center rounded-3 text-white p-1.5"
-              style={{ background: "#1d1d1f" }}
-            >
-              <ShieldCheck className="w-4 h-4" />
+            <ApplyPulseEmblem
+              icon={<ShieldCheck className="w-4 h-4 sakuga-emblem-glyph" />}
+            />
+            <span className="tracking-tight" style={{ fontSize: "1.02rem" }}>
+              RN Placements Admin
             </span>
-            <span>RN Placements Admin</span>
           </a>
 
           <button
-            className="navbar-toggler border-0"
+            className="navbar-toggler d-lg-none d-inline-flex align-items-center justify-content-center"
             type="button"
+            aria-controls="applypulse-admin-nav"
             aria-expanded={navOpen}
             aria-label="Toggle navigation"
             onClick={() => setNavOpen((v) => !v)}
           >
-            <span className="navbar-toggler-icon" />
+            {navOpen ? (
+              <X className="w-4 h-4 text-[#1d1d1f]" />
+            ) : (
+              <Menu className="w-4 h-4 text-[#1d1d1f]" />
+            )}
           </button>
 
-          <div className={`collapse navbar-collapse ${navOpen ? "show" : ""}`}>
+          <div
+            id="applypulse-admin-nav"
+            className={`collapse navbar-collapse ${navOpen ? "show" : ""}`}
+          >
             <div className="ms-auto d-flex flex-wrap align-items-center gap-2 mt-2 mt-lg-0">
               <button
                 type="button"
@@ -1034,7 +1252,7 @@ export function AdminDashboard({
               >
                 <Plus className="w-3.5 h-3.5" /> Post Campus Drive
               </button>
-              <label className="btn btn-sm btn-outline-dark rounded-pill px-3 d-inline-flex align-items-center gap-1.5 mb-0 text-nowrap fw-semibold">
+              <label className="btn btn-sm btn-outline-dark sakuga-btn-outline rounded-pill d-inline-flex align-items-center gap-1.5 mb-0 text-nowrap fw-semibold">
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 {uploadingExcel ? "Importing..." : "Upload HR Excel"}
                 <input
@@ -1048,18 +1266,20 @@ export function AdminDashboard({
                 type="button"
                 onClick={handleSyncJobs}
                 disabled={syncingJobs}
-                className="btn btn-sm btn-outline-dark rounded-pill px-3 d-inline-flex align-items-center gap-1.5 text-nowrap fw-semibold"
+                className="btn btn-sm btn-outline-dark sakuga-btn-outline rounded-pill d-inline-flex align-items-center gap-1.5 text-nowrap fw-semibold"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncingJobs ? "animate-spin" : ""}`} /> Sync 100+ Job Sites
               </button>
-              <button
-                type="button"
-                onClick={handleRunCohortAutopilot}
+              <SakugaActionButton
+                variant="dark"
                 disabled={runningCohort}
-                className="btn btn-sm btn-dark rounded-pill px-3.5 d-inline-flex align-items-center gap-1.5 fw-semibold text-nowrap"
+                onClick={handleRunCohortAutopilot}
               >
-                {runningCohort ? "Auto-Applying All..." : "⚡ 1-Click Auto-Apply All Students"}
-              </button>
+                <Zap className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {runningCohort ? "Auto-Applying All..." : "1-Click Auto-Apply All Students"}
+                </span>
+              </SakugaActionButton>
               <a
                 href="/api/admin/export"
                 className="btn btn-sm btn-outline-primary rounded-pill px-3 d-inline-flex align-items-center gap-1.5 text-nowrap fw-semibold"
@@ -1195,30 +1415,41 @@ export function AdminDashboard({
                 </div>
               </button>
 
-              <button
-                type="button"
-                onClick={() =>
-                  setDrillModal({
-                    title: `All Student Applications (${data.metrics.totalApps.toLocaleString()} Total)`,
-                    subtitle:
-                      "Live breakdown of applications across Campus Drives, HR Email & 100+ Job Websites, Big Tech & Direct ATS.",
-                    mode: "apps",
-                    apps: data.recentApplications,
-                  })
-                }
-                className="text-left bento-card bento-card-hover rounded-3xl p-5 cursor-pointer"
-              >
-                <div className="flex items-center justify-between text-[#6e6e73] text-xs font-semibold">
-                  <span>Total Applied</span>
-                  <TrendingUp className="w-4 h-4 text-[#1d1d1f]" />
-                </div>
-                <div className="text-3xl font-extrabold text-[#1d1d1f] mt-2">
-                  {data.metrics.totalApps}
-                </div>
-                <div className="text-xs text-indigo-600 font-medium mt-1">
-                  Click to inspect applications →
-                </div>
-              </button>
+              {(() => {
+                const verifiedSubmittedTotal = data.metrics.submittedApps ?? 0;
+                const externalOpenedTotal = data.metrics.externalOpenedApps ?? 0;
+                const verifiedApps = data.recentApplications.filter(isAdminVerifiedSubmittedApp);
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDrillModal({
+                        title: `Verified Applications Submitted (${verifiedSubmittedTotal.toLocaleString()})`,
+                        subtitle:
+                          externalOpenedTotal > 0
+                            ? `${externalOpenedTotal} pending external confirmation · Showing verified applications across Campus Drives, HR Email & Portals.`
+                            : "Live breakdown of verified applications across Campus Drives, HR Email & 100+ Job Websites, Big Tech & Direct ATS.",
+                        mode: "apps",
+                        apps: verifiedApps,
+                      })
+                    }
+                    className="text-left bento-card bento-card-hover rounded-3xl p-5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between text-[#6e6e73] text-xs font-semibold">
+                      <span>Total Applied</span>
+                      <TrendingUp className="w-4 h-4 text-[#1d1d1f]" />
+                    </div>
+                    <div className="text-3xl font-extrabold text-[#1d1d1f] mt-2">
+                      {verifiedSubmittedTotal}
+                    </div>
+                    <div className="text-xs text-indigo-600 font-medium mt-1">
+                      {externalOpenedTotal > 0
+                        ? `${externalOpenedTotal} pending external confirm · Inspect →`
+                        : "Click to inspect applications →"}
+                    </div>
+                  </button>
+                );
+              })()}
 
               <button
                 type="button"
@@ -1228,12 +1459,9 @@ export function AdminDashboard({
                     subtitle:
                       data.repliedApplications.length > 0
                         ? "Students who received recruiter responses."
-                        : "Showing recent applications — update any status to 'HR Replied' below when an HR responds.",
+                        : "No HR replies recorded yet.",
                     mode: "apps",
-                    apps:
-                      data.repliedApplications.length > 0
-                        ? data.repliedApplications
-                        : data.recentApplications,
+                    apps: data.repliedApplications,
                   })
                 }
                 className="text-left bento-card bento-card-hover rounded-3xl p-5 cursor-pointer"
@@ -1263,9 +1491,9 @@ export function AdminDashboard({
                     subtitle:
                       list.length > 0
                         ? "Candidates with scheduled interviews, rounds, or offers."
-                        : "No active interviews yet — showing recent applications so you can mark shortlisted candidates.",
+                        : "No active interviews recorded yet.",
                     mode: "apps",
-                    apps: list.length > 0 ? list : data.recentApplications,
+                    apps: list,
                   });
                 }}
                 className="text-left bento-card bento-card-hover rounded-3xl p-5 cursor-pointer"
@@ -1291,9 +1519,9 @@ export function AdminDashboard({
                     subtitle:
                       list.length > 0
                         ? "Students who secured offers/placements via ApplyPulse."
-                        : "Showing recent applications — select 'Offer' or 'Placed' on any row when a student gets placed.",
+                        : "No placed students or offers recorded yet.",
                     mode: "apps",
-                    apps: list.length > 0 ? list : data.recentApplications,
+                    apps: list,
                   });
                 }}
                 className="text-left bento-card bento-card-hover rounded-3xl p-5 cursor-pointer"
@@ -1436,6 +1664,692 @@ export function AdminDashboard({
                     </div>
                   </div>
                 </div>
+              </div>
+            </div>
+
+            {/* Website Traffic, Student Signups & Revenue Analytics Bento Section */}
+            <div className="bento-card min-w-0 max-w-full overflow-hidden rounded-3xl p-6 space-y-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-black/5 pb-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-extrabold text-[#1d1d1f] flex items-center gap-2">
+                      <Globe className="w-4 h-4 text-sky-600" />
+                      Website Traffic, Student Signups &amp; Revenue Analytics
+                    </h2>
+                    <span className="px-2.5 py-0.5 rounded-full bg-sky-50 text-sky-700 text-[10px] font-bold uppercase tracking-wider">
+                      Live Funnel · Last {analyticsDays} Days
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#6e6e73] mt-0.5">
+                    Real-time pageviews, unique visitors, student registrations, paid subscriptions, and collected INR revenue.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 bg-[#f5f5f7] p-1 rounded-full border border-black/5 self-start md:self-auto">
+                  {([7, 30, 90] as const).map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setAnalyticsDays(d)}
+                      className={`px-3 py-1 rounded-full text-xs font-bold transition ${
+                        analyticsDays === d
+                          ? "bg-[#1d1d1f] text-white shadow-sm"
+                          : "text-[#6e6e73] hover:text-[#1d1d1f]"
+                      }`}
+                    >
+                      {d}D
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 4 Growth & Revenue KPI Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="min-w-0 rounded-2xl bg-[#f5f5f7]/75 border border-black/5 p-4">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#6e6e73]">
+                    <span>Website Traffic ({analyticsDays}d)</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        (analyticsData?.growth?.viewsGrowthPct ?? 0) >= 0
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-rose-50 text-rose-700"
+                      }`}
+                    >
+                      {(analyticsData?.growth?.viewsGrowthPct ?? 0) >= 0 ? "+" : ""}
+                      {analyticsData?.growth?.viewsGrowthPct ?? 0}%
+                    </span>
+                  </div>
+                  <div className="text-2xl font-extrabold text-[#1d1d1f] mt-1.5">
+                    {(analyticsData?.traffic.viewsWindow ?? 0).toLocaleString("en-IN")}
+                    <span className="text-xs font-semibold text-[#6e6e73]"> views</span>
+                  </div>
+                  <div className="text-[11px] text-sky-700 font-semibold mt-1">
+                    {(analyticsData?.traffic.uniqueWindow ?? 0).toLocaleString("en-IN")} unique visitors ·{" "}
+                    {analyticsData?.traffic.viewsToday ?? 0} today
+                  </div>
+                </div>
+
+                <div className="min-w-0 rounded-2xl bg-[#f5f5f7]/75 border border-black/5 p-4">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#6e6e73]">
+                    <span>Students Joined</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        (analyticsData?.growth?.signupsGrowthPct ?? 0) >= 0
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-rose-50 text-rose-700"
+                      }`}
+                    >
+                      {(analyticsData?.growth?.signupsGrowthPct ?? 0) >= 0 ? "+" : ""}
+                      {analyticsData?.growth?.signupsGrowthPct ?? 0}%
+                    </span>
+                  </div>
+                  <div className="text-2xl font-extrabold text-emerald-700 mt-1.5">
+                    {(analyticsData?.signups.totalStudents ?? data.metrics.totalStudents).toLocaleString("en-IN")}
+                    <span className="text-xs font-semibold text-[#6e6e73]"> total</span>
+                  </div>
+                  <div className="text-[11px] text-[#52525b] font-medium mt-1">
+                    +{analyticsData?.signups.joinedToday ?? 0} today · +{analyticsData?.signups.joined7d ?? 0} (7d) ·{" "}
+                    {analyticsData?.funnel.visitorToSignupPct ?? 0}% visitor→signup
+                  </div>
+                </div>
+
+                <div className="min-w-0 rounded-2xl bg-[#f5f5f7]/75 border border-black/5 p-4">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#6e6e73]">
+                    <span>Subscribed Users</span>
+                    <Crown className="w-4 h-4 text-indigo-600" />
+                  </div>
+                  <div className="text-2xl font-extrabold text-indigo-700 mt-1.5">
+                    {analyticsData?.revenue.paidSubscribers ?? activeSubSummary.paidSubscribers}
+                    <span className="text-xs font-semibold text-[#6e6e73]"> paid</span>
+                  </div>
+                  <div className="text-[11px] text-[#52525b] font-medium mt-1">
+                    {analyticsData?.revenue.studentFullAccessCount ?? activeSubSummary.tierCounts.student_full_access ?? 0} student free ·{" "}
+                    {analyticsData?.revenue.trialSubscribers ?? activeSubSummary.trialUsers} trial ·{" "}
+                    {analyticsData?.funnel.signupToPaidPct ?? paidConversionPct}% paid
+                  </div>
+                </div>
+
+                <div className="min-w-0 rounded-2xl bg-[#f5f5f7]/75 border border-black/5 p-4">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#6e6e73]">
+                    <span>Collected Revenue</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        (analyticsData?.growth?.revenueGrowthPct ?? 0) >= 0
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-rose-50 text-rose-700"
+                      }`}
+                    >
+                      {(analyticsData?.growth?.revenueGrowthPct ?? 0) >= 0 ? "+" : ""}
+                      {analyticsData?.growth?.revenueGrowthPct ?? 0}%
+                    </span>
+                  </div>
+                  <div className="text-2xl font-extrabold text-[#1d1d1f] mt-1.5">
+                    ₹{(analyticsData?.revenue.totalCollectedRevenueInr ?? activeSubSummary.collectedRevenueInr).toLocaleString("en-IN")}
+                  </div>
+                  <div className="text-[11px] text-amber-800 font-semibold mt-1">
+                    ₹{(analyticsData?.revenue.revenueTodayInr ?? 0).toLocaleString("en-IN")} today · ₹
+                    {(analyticsData?.revenue.revenue30dInr ?? 0).toLocaleString("en-IN")} (30d) · {analyticsData?.revenue.txAllTime ?? 0} txns
+                  </div>
+                </div>
+              </div>
+
+              {/* SVG Actual + 14-Day Forecast Area/Line Chart */}
+              {analyticsData && analyticsData.dailySeries.length > 0 && (
+                <div className="rounded-2xl bg-[#f5f5f7]/60 border border-black/5 p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-[#1d1d1f] flex items-center gap-1.5">
+                        <TrendingUp className="w-3.5 h-3.5 text-indigo-600" />
+                        {trendMetric === "views" ? "Website Views" : trendMetric === "signups" ? "Student Signups" : "Revenue (₹)"} — Actuals ({analyticsDays}D) + 14D Forecast
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#6e6e73]">
+                        <span className="w-2.5 h-0.5 bg-indigo-600 inline-block rounded" /> Actual
+                        <span className="w-2.5 h-0.5 border-t-2 border-dashed border-amber-500 inline-block ml-1.5" /> Forecast
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 bg-white p-0.5 rounded-full border border-black/10 self-start sm:self-auto">
+                      {(
+                        [
+                          { id: "views", label: "Traffic" },
+                          { id: "signups", label: "Signups" },
+                          { id: "revenue", label: "Revenue (₹)" },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setTrendMetric(m.id)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                            trendMetric === m.id
+                              ? "bg-indigo-600 text-white"
+                              : "text-[#6e6e73] hover:text-[#1d1d1f]"
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {(() => {
+                    const series = analyticsData.dailySeries;
+                    const forecastPts = analyticsData.forecast?.forecastSeries ?? [];
+                    const actualValues = series.map((pt) =>
+                      trendMetric === "views"
+                        ? pt.views
+                        : trendMetric === "signups"
+                          ? pt.signups
+                          : pt.revenueInr
+                    );
+                    const forecastValues = forecastPts.map((pt) =>
+                      trendMetric === "views"
+                        ? pt.projectedViews
+                        : trendMetric === "signups"
+                          ? pt.projectedSignups
+                          : pt.projectedRevenueInr
+                    );
+                    const allValues = [...actualValues, ...forecastValues];
+                    const maxVal = Math.max(1, ...allValues);
+                    const totalPts = Math.max(2, actualValues.length + forecastValues.length);
+                    const svgW = 760;
+                    const svgH = 160;
+                    const padX = 10;
+                    const padY = 14;
+                    const plotW = svgW - padX * 2;
+                    const plotH = svgH - padY * 2;
+
+                    const getX = (idx: number) => padX + (idx / Math.max(1, totalPts - 1)) * plotW;
+                    const getY = (val: number) => padY + plotH - (val / maxVal) * plotH;
+
+                    const actualCoords = actualValues.map((v, i) => `${getX(i).toFixed(1)},${getY(v).toFixed(1)}`);
+                    const actualLine = actualCoords.join(" ");
+                    const lastActualIdx = actualValues.length - 1;
+                    const actualArea = `${getX(0).toFixed(1)},${(padY + plotH).toFixed(1)} ${actualLine} ${getX(lastActualIdx).toFixed(1)},${(padY + plotH).toFixed(1)}`;
+
+                    const forecastCoords = [
+                      `${getX(lastActualIdx).toFixed(1)},${getY(actualValues[lastActualIdx] || 0).toFixed(1)}`,
+                      ...forecastValues.map((v, i) =>
+                        `${getX(actualValues.length + i).toFixed(1)},${getY(v).toFixed(1)}`
+                      ),
+                    ];
+                    const forecastLine = forecastCoords.join(" ");
+                    const strokeColor =
+                      trendMetric === "views"
+                        ? "#0284c7"
+                        : trendMetric === "signups"
+                          ? "#059669"
+                          : "#4f46e5";
+                    const prefix = trendMetric === "revenue" ? "₹" : "";
+
+                    return (
+                      <div className="space-y-1.5">
+                        <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-40 overflow-visible">
+                          <defs>
+                            <linearGradient id="analyticsAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor={strokeColor} stopOpacity="0.24" />
+                              <stop offset="100%" stopColor={strokeColor} stopOpacity="0.01" />
+                            </linearGradient>
+                          </defs>
+                          {[0.25, 0.5, 0.75, 1].map((ratio) => {
+                            const gy = padY + plotH * (1 - ratio);
+                            return (
+                              <line
+                                key={ratio}
+                                x1={padX}
+                                y1={gy}
+                                x2={svgW - padX}
+                                y2={gy}
+                                stroke="rgba(0,0,0,0.06)"
+                                strokeDasharray="3 3"
+                              />
+                            );
+                          })}
+                          <polygon points={actualArea} fill="url(#analyticsAreaGrad)" />
+                          <polyline
+                            fill="none"
+                            stroke={strokeColor}
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            points={actualLine}
+                          />
+                          {forecastValues.length > 0 && (
+                            <polyline
+                              fill="none"
+                              stroke="#f59e0b"
+                              strokeWidth="2"
+                              strokeDasharray="5 4"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              points={forecastLine}
+                            />
+                          )}
+                          {actualValues.map((v, i) => (
+                            <circle
+                              key={series[i]?.date || i}
+                              cx={getX(i)}
+                              cy={getY(v)}
+                              r="3"
+                              fill={strokeColor}
+                              className="opacity-70 hover:opacity-100"
+                            >
+                              <title>{`${series[i]?.date}: ${prefix}${v.toLocaleString("en-IN")}`}</title>
+                            </circle>
+                          ))}
+                        </svg>
+                        <div className="flex items-center justify-between text-[10px] font-medium text-[#6e6e73]">
+                          <span>{series[0]?.date}</span>
+                          <span>
+                            Peak: {prefix}
+                            {Math.max(0, ...allValues).toLocaleString("en-IN")} · Forecast Horizon (+14d)
+                          </span>
+                          <span>{forecastPts[forecastPts.length - 1]?.date || series[series.length - 1]?.date}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Growth Forecast (30D / 12M) & Subscriber Tier Donut Chart */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-2xl bg-[#f5f5f7]/60 border border-black/5 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-[#1d1d1f] flex items-center gap-1.5">
+                      <TrendingUp className="w-3.5 h-3.5 text-amber-600" />
+                      30-Day &amp; 12-Month Growth Forecast
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[10px] font-bold">
+                      Run-Rate Projection
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="bg-white rounded-xl p-3 border border-black/5">
+                      <div className="text-[10px] font-semibold text-[#6e6e73]">Projected 30d Traffic</div>
+                      <div className="text-lg font-extrabold text-sky-700 mt-0.5">
+                        {(analyticsData?.forecast?.projectedViews30d ?? 0).toLocaleString("en-IN")}
+                      </div>
+                      <div className="text-[10px] text-[#6e6e73]">views next 30 days</div>
+                    </div>
+                    <div className="bg-white rounded-xl p-3 border border-black/5">
+                      <div className="text-[10px] font-semibold text-[#6e6e73]">Projected 30d Signups</div>
+                      <div className="text-lg font-extrabold text-emerald-700 mt-0.5">
+                        +{(analyticsData?.forecast?.projectedSignups30d ?? 0).toLocaleString("en-IN")}
+                      </div>
+                      <div className="text-[10px] text-[#6e6e73]">
+                        ~{analyticsData?.forecast?.projectedNewPaid30d ?? 0} est. new paid
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-xl p-3 border border-black/5">
+                      <div className="text-[10px] font-semibold text-[#6e6e73]">Projected Next-Month MRR</div>
+                      <div className="text-lg font-extrabold text-indigo-700 mt-0.5">
+                        ₹{(analyticsData?.forecast?.projectedMrrNextMonthInr ?? activeSubSummary.mrrInr).toLocaleString("en-IN")}
+                      </div>
+                      <div className="text-[10px] text-[#6e6e73]">
+                        Current MRR: ₹{(analyticsData?.revenue.mrrInr ?? activeSubSummary.mrrInr).toLocaleString("en-IN")}
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-xl p-3 border border-black/5">
+                      <div className="text-[10px] font-semibold text-[#6e6e73]">Projected 12M ARR</div>
+                      <div className="text-lg font-extrabold text-[#1d1d1f] mt-0.5">
+                        ₹{(analyticsData?.forecast?.projectedArr12mInr ?? activeSubSummary.mrrInr * 12).toLocaleString("en-IN")}
+                      </div>
+                      <div className="text-[10px] text-[#6e6e73]">annualized run rate</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-[#f5f5f7]/60 border border-black/5 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-[#1d1d1f] flex items-center gap-1.5">
+                      <Crown className="w-3.5 h-3.5 text-indigo-600" />
+                      Subscriber Tier Distribution
+                    </h3>
+                    <span className="text-[10px] font-semibold text-[#6e6e73]">
+                      {analyticsData?.signups.totalStudents ?? data.metrics.totalStudents} users
+                    </span>
+                  </div>
+                  {(() => {
+                    const tb = analyticsData?.revenue.tierBreakdown ?? activeSubSummary.tierCounts;
+                    const slices = [
+                      { label: "Ultimate ₹2,500", count: tb.ultimate_2500 || 0, color: "#4f46e5" },
+                      { label: "Pro ₹1,500", count: tb.pro_1500 || 0, color: "#059669" },
+                      { label: "Starter ₹899", count: tb.starter_899 || 0, color: "#0284c7" },
+                      { label: "Student Free ₹0", count: tb.student_full_access || 0, color: "#10b981" },
+                      { label: "Free Trial", count: tb.free_trial || 0, color: "#a1a1aa" },
+                    ];
+                    const total = Math.max(1, slices.reduce((acc, s) => acc + s.count, 0));
+                    const radius = 36;
+                    const circumference = 2 * Math.PI * radius;
+                    let offset = 0;
+
+                    return (
+                      <div className="flex flex-col sm:flex-row items-center gap-4 bg-white rounded-xl p-3 border border-black/5">
+                        <div className="relative w-24 h-24 shrink-0">
+                          <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
+                            <circle cx="50" cy="50" r={radius} fill="none" stroke="#f4f4f5" strokeWidth="14" />
+                            {slices.map((s) => {
+                              const frac = s.count / total;
+                              const dash = frac * circumference;
+                              const currOffset = offset;
+                              offset += dash;
+                              if (s.count <= 0) return null;
+                              return (
+                                <circle
+                                  key={s.label}
+                                  cx="50"
+                                  cy="50"
+                                  r={radius}
+                                  fill="none"
+                                  stroke={s.color}
+                                  strokeWidth="14"
+                                  strokeDasharray={`${dash} ${circumference - dash}`}
+                                  strokeDashoffset={-currOffset}
+                                />
+                              );
+                            })}
+                          </svg>
+                          <div className="absolute inset-0 flex flex-col items-center justify-center">
+                            <span className="text-sm font-extrabold text-[#1d1d1f]">{total}</span>
+                            <span className="text-[9px] font-semibold text-[#6e6e73]">USERS</span>
+                          </div>
+                        </div>
+                        <div className="flex-1 w-full space-y-1.5">
+                          {slices.map((s) => (
+                            <div key={s.label} className="flex items-center justify-between text-[11px]">
+                              <span className="flex items-center gap-1.5 font-medium text-[#1d1d1f]">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full inline-block"
+                                  style={{ backgroundColor: s.color }}
+                                />
+                                {s.label}
+                              </span>
+                              <span className="font-bold text-[#1d1d1f] tabular-nums">
+                                {s.count}{" "}
+                                <span className="text-[#6e6e73] font-normal">
+                                  ({Math.round((s.count / total) * 100)}%)
+                                </span>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+
+              {/* Top Pages & Traffic Sources */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-2xl bg-[#f5f5f7]/60 border border-black/5 p-4">
+                  <h3 className="text-xs font-bold text-[#1d1d1f] mb-2.5 flex items-center justify-between">
+                    <span>Top Landing Pages ({analyticsDays}d)</span>
+                    <span className="text-[10px] font-semibold text-[#6e6e73]">Views / Unique</span>
+                  </h3>
+                  {analyticsData?.traffic.topPages.length ? (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {analyticsData.traffic.topPages.map((p) => (
+                        <div
+                          key={p.path}
+                          className="flex items-center justify-between text-xs bg-white rounded-xl px-3 py-2 border border-black/5"
+                        >
+                          <span className="font-mono text-[11px] text-[#1d1d1f] truncate max-w-[65%]">
+                            {p.path}
+                          </span>
+                          <span className="font-bold text-[#1d1d1f] tabular-nums">
+                            {p.views}{" "}
+                            <span className="text-[#6e6e73] font-medium">({p.unique_visitors})</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#6e6e73] py-4 text-center">
+                      No pageviews recorded in this window yet. Visits to public pages will appear here automatically.
+                    </p>
+                  )}
+                </div>
+
+                <div className="rounded-2xl bg-[#f5f5f7]/60 border border-black/5 p-4">
+                  <h3 className="text-xs font-bold text-[#1d1d1f] mb-2.5 flex items-center justify-between">
+                    <span>Top Traffic Sources / Referrers ({analyticsDays}d)</span>
+                    <span className="text-[10px] font-semibold text-[#6e6e73]">Views / Unique</span>
+                  </h3>
+                  {analyticsData?.traffic.topSources.length ? (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {analyticsData.traffic.topSources.map((s) => (
+                        <div
+                          key={s.source}
+                          className="flex items-center justify-between text-xs bg-white rounded-xl px-3 py-2 border border-black/5"
+                        >
+                          <span className="font-semibold text-[#1d1d1f] truncate max-w-[65%]">
+                            {s.source}
+                          </span>
+                          <span className="font-bold text-[#1d1d1f] tabular-nums">
+                            {s.views}{" "}
+                            <span className="text-[#6e6e73] font-medium">({s.unique_visitors})</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#6e6e73] py-4 text-center">
+                      No traffic sources recorded yet. UTM parameters &amp; external referrers appear here.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Recent Student Signups & Recent Paid Transactions */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-2xl bg-[#f5f5f7]/60 border border-black/5 p-4">
+                  <h3 className="text-xs font-bold text-[#1d1d1f] mb-2.5 flex items-center justify-between">
+                    <span>Recent Students Joined</span>
+                    <span className="text-[10px] font-semibold text-emerald-700">
+                      Latest {analyticsData?.signups.recentStudents.length ?? 0}
+                    </span>
+                  </h3>
+                  {analyticsData?.signups.recentStudents.length ? (
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                      {analyticsData.signups.recentStudents.map((st) => (
+                        <div
+                          key={st.id}
+                          className="flex items-center justify-between gap-2 text-xs bg-white rounded-xl px-3 py-2 border border-black/5"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-[#1d1d1f] truncate">{st.full_name}</div>
+                            <div className="text-[10px] text-[#6e6e73] truncate">
+                              {st.email} · {st.center}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
+                              {st.plan_id.replace(/_/g, " ")}
+                            </span>
+                            <div className="text-[10px] text-[#6e6e73] mt-0.5">
+                              {st.created_at ? st.created_at.slice(0, 10) : ""}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#6e6e73] py-4 text-center">No student signups yet.</p>
+                  )}
+                </div>
+
+                <div className="rounded-2xl bg-[#f5f5f7]/60 border border-black/5 p-4">
+                  <h3 className="text-xs font-bold text-[#1d1d1f] mb-2.5 flex items-center justify-between">
+                    <span>Recent Paid Transactions &amp; Revenue</span>
+                    <span className="text-[10px] font-semibold text-indigo-700">
+                      {analyticsData?.revenue.txAllTime ?? 0} total paid
+                    </span>
+                  </h3>
+                  {analyticsData?.revenue.recentTransactions.length ? (
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                      {analyticsData.revenue.recentTransactions.map((tx) => (
+                        <div
+                          key={tx.id}
+                          className="flex items-center justify-between gap-2 text-xs bg-white rounded-xl px-3 py-2 border border-black/5"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-[#1d1d1f] truncate">
+                              {tx.studentName || `User #${tx.userId}`} · {tx.planName}
+                            </div>
+                            <div className="text-[10px] text-[#6e6e73] truncate">
+                              {tx.invoiceNo} · {tx.paymentMethod || "UPI"}
+                              {tx.promoCode ? ` · ${tx.promoCode}` : ""}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-extrabold text-emerald-700">
+                              ₹{Number(tx.amountInr || 0).toLocaleString("en-IN")}
+                            </div>
+                            <div className="text-[10px] text-[#6e6e73]">
+                              {tx.createdAt ? tx.createdAt.slice(0, 10) : ""}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#6e6e73] py-4 text-center">
+                      No paid transactions recorded yet.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Subscribers Directory */}
+              <div className="rounded-2xl bg-[#f5f5f7]/60 border border-black/5 p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-[#1d1d1f] flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-indigo-600" />
+                    All Subscribers Directory ({analyticsData?.subscribers?.length ?? 0})
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={subSearch}
+                      onChange={(e) => setSubSearch(e.target.value)}
+                      placeholder="Search name, email, center..."
+                      className="px-3 py-1 rounded-full bg-white border border-black/10 text-xs text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                    />
+                    <div className="flex items-center gap-1 bg-white p-0.5 rounded-full border border-black/10">
+                      {(
+                        [
+                          { id: "all", label: "All" },
+                          { id: "paid", label: "Paid" },
+                          { id: "student_free", label: "Student Free" },
+                          { id: "trial", label: "Trial" },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setSubTierFilter(f.id)}
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition ${
+                            subTierFilter === f.id
+                              ? "bg-[#1d1d1f] text-white"
+                              : "text-[#6e6e73] hover:text-[#1d1d1f]"
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                {(() => {
+                  const list = (analyticsData?.subscribers ?? []).filter((sub) => {
+                    if (subTierFilter === "paid" && !(sub.priceInr > 0 && sub.status === "active")) {
+                      return false;
+                    }
+                    if (subTierFilter === "student_free" && sub.planId !== "student_full_access") {
+                      return false;
+                    }
+                    if (subTierFilter === "trial" && sub.planId !== "free_trial") {
+                      return false;
+                    }
+                    if (subSearch.trim()) {
+                      const q = subSearch.trim().toLowerCase();
+                      return (
+                        sub.fullName.toLowerCase().includes(q) ||
+                        sub.email.toLowerCase().includes(q) ||
+                        sub.center.toLowerCase().includes(q) ||
+                        sub.planName.toLowerCase().includes(q)
+                      );
+                    }
+                    return true;
+                  });
+                  if (list.length === 0) {
+                    return (
+                      <p className="text-xs text-[#6e6e73] py-4 text-center">
+                        No subscribers match this filter.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="overflow-x-auto max-h-64 overflow-y-auto rounded-xl border border-black/5 bg-white">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#f5f5f7] text-[10px] uppercase tracking-wider text-[#6e6e73] sticky top-0">
+                          <tr>
+                            <th className="px-3 py-2">Subscriber</th>
+                            <th className="px-3 py-2">Plan</th>
+                            <th className="px-3 py-2">Price</th>
+                            <th className="px-3 py-2">Usage (Jobs / HR)</th>
+                            <th className="px-3 py-2">Method</th>
+                            <th className="px-3 py-2">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-black/5">
+                          {list.slice(0, 50).map((sub) => (
+                            <tr key={sub.userId} className="hover:bg-[#f5f5f7]/50">
+                              <td className="px-3 py-2">
+                                <div className="font-bold text-[#1d1d1f]">{sub.fullName}</div>
+                                <div className="text-[10px] text-[#6e6e73]">
+                                  {sub.email} · {sub.center}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    sub.priceInr > 0
+                                      ? "bg-indigo-50 text-indigo-700"
+                                      : sub.planId === "student_full_access"
+                                        ? "bg-emerald-50 text-emerald-700"
+                                        : "bg-zinc-100 text-zinc-700"
+                                  }`}
+                                >
+                                  {sub.planName}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 font-bold text-[#1d1d1f]">
+                                ₹{sub.priceInr.toLocaleString("en-IN")}
+                              </td>
+                              <td className="px-3 py-2 text-[11px] text-[#52525b] tabular-nums">
+                                {sub.jobsAppliedInCycle}/{sub.jobApplyLimit >= 99999 ? "∞" : sub.jobApplyLimit} jobs ·{" "}
+                                {sub.hrSentInCycle}/{sub.hrOutreachLimit >= 99999 ? "∞" : sub.hrOutreachLimit} HR
+                              </td>
+                              <td className="px-3 py-2 text-[11px] text-[#6e6e73]">
+                                {sub.paymentMethod}
+                              </td>
+                              <td className="px-3 py-2">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    sub.status === "active"
+                                      ? "bg-emerald-50 text-emerald-700"
+                                      : "bg-rose-50 text-rose-700"
+                                  }`}
+                                >
+                                  {sub.status}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1814,10 +2728,12 @@ export function AdminDashboard({
                           onClick={() =>
                             setDrillModal({
                               title: `${cat.category} Applications (${cat.applications})`,
-                              subtitle: "All student applications & interviews in this role category.",
+                              subtitle: "Verified student applications & interviews in this role category.",
                               mode: "apps",
                               apps: data.recentApplications.filter(
-                                (a) => a.job_category === cat.category
+                                (a) =>
+                                  a.job_category === cat.category &&
+                                  isAdminVerifiedSubmittedApp(a)
                               ),
                             })
                           }
@@ -2217,7 +3133,7 @@ export function AdminDashboard({
                               </div>
                             </td>
                             <td className="p-4 text-[#52525b]">
-                              <span className="font-bold text-[#1d1d1f]">{s.total_apps}</span> apps ·{" "}
+                              <span className="font-bold text-[#1d1d1f]">{s.submitted_apps}</span> apps ·{" "}
                               <span className="font-bold text-indigo-600">{s.replies}</span> replies ·{" "}
                               <span className="font-bold text-emerald-600">{s.offers}</span> placed
                             </td>
@@ -2288,12 +3204,15 @@ export function AdminDashboard({
                             className="max-w-full min-w-0 rounded-xl editorial-input px-2.5 py-1 text-xs"
                           >
                             <option value="queued">Queued</option>
+                            <option value="external_opened">External Opened (Pending)</option>
                             <option value="applied">Applied</option>
                             <option value="replied">HR Replied</option>
                             <option value="interview">Interview</option>
                             <option value="offer">Offer</option>
                             <option value="placed">Placed</option>
                             <option value="rejected">Rejected</option>
+                            <option value="failed">Failed</option>
+                            <option value="skipped">Skipped</option>
                           </select>
                         </td>
                       </tr>
@@ -2367,7 +3286,7 @@ export function AdminDashboard({
                             </div>
                           </td>
                           <td className="p-3">
-                            {s.total_apps} / {s.replies} / {s.offers}
+                            {s.submitted_apps} / {s.replies} / {s.offers}
                           </td>
                           <td className="p-3">
                             {s.has_resume ? (
@@ -2398,7 +3317,14 @@ export function AdminDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/5">
-                    {(drillModal.apps || []).map((a) => (
+                    {(drillModal.apps || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="p-6 text-center text-[#6e6e73]">
+                          No matching verified applications yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      (drillModal.apps || []).map((a) => (
                       <tr key={a.id} className="hover:bg-[#f5f5f7]/60">
                         <td className="p-3">
                           <div className="font-bold text-[#1d1d1f]">{a.student_name}</div>
@@ -2418,16 +3344,20 @@ export function AdminDashboard({
                             className="max-w-full min-w-0 rounded-xl editorial-input px-2.5 py-1 text-xs"
                           >
                             <option value="queued">Queued</option>
+                            <option value="external_opened">External Opened (Pending)</option>
                             <option value="applied">Applied</option>
                             <option value="replied">HR Replied</option>
                             <option value="interview">Interview</option>
                             <option value="offer">Offer</option>
                             <option value="placed">Placed</option>
                             <option value="rejected">Rejected</option>
+                            <option value="failed">Failed</option>
+                            <option value="skipped">Skipped</option>
                           </select>
                         </td>
                       </tr>
-                    ))}
+                      ))
+                    )}
                   </tbody>
                 </table>
               )}
@@ -2731,8 +3661,14 @@ export function AdminDashboard({
                             {a.role_title} · {formatChannelLabel(a.channel)}
                           </div>
                         </div>
-                        <span className="px-2.5 py-1 rounded-full bg-white font-bold uppercase text-[10px] text-indigo-700">
-                          {a.status}
+                        <span
+                          className={`px-2.5 py-1 rounded-full font-bold uppercase text-[10px] ${
+                            a.status === "external_opened"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-white text-indigo-700"
+                          }`}
+                        >
+                          {a.status === "external_opened" ? "Opened · Pending Confirm" : a.status}
                         </span>
                       </div>
                       ))}
@@ -2867,6 +3803,8 @@ export function AdminDashboard({
         summaryText={swarmSummary}
         totalTargetCount={swarmTargetCount}
         completedCount={swarmCompletedCount}
+        queuedExternalCount={swarmQueuedExternalCount}
+        errorMessage={swarmError}
         onClose={() => setSwarmActive(false)}
         targets={(data?.recentApplications || []).slice(0, 20).map((a) => ({
           company: a.company,

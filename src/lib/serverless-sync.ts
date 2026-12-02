@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import zlib from "node:zlib";
+import type { DatabaseSync } from "node:sqlite";
 import { cookies } from "next/headers";
-import { getDb } from "./db";
+import { getDb, SUBMITTED_STATUSES_SET, VERIFIED_SUBMITTED_SQL } from "./db";
 import { isCorruptedFieldValue } from "./resume-parser";
 import { classifyJobEmail } from "./imap-reply-sync";
 
@@ -102,6 +103,11 @@ export interface CompactAppDelta {
   channel: string;
   match_score: number;
   status: string;
+  verified_submission?: number;
+  email_message_id?: string;
+  external_confirmed_at?: string;
+  opened_at?: string;
+  delivery_note?: string;
   hr_replied: number;
   reply_summary: string;
   interview_round: string;
@@ -135,10 +141,303 @@ export interface ServerlessOverlayPayload {
   payments?: CompactPaymentDelta[];
   interviewProgress?: CompactInterviewProgressDelta[];
   realtimeCleanV22?: boolean;
+  verifiedSubmissionsV23?: boolean;
   appliedJobIds?: number[];
   appliedHrIds?: number[];
+  externalOpenedJobIds?: number[];
   recentApps?: CompactAppDelta[];
   recentInbox?: CompactInboxDelta[];
+}
+
+export function queryVerifiedSyncAppState(
+  db: DatabaseSync,
+  userId: number,
+  recentLimit: number
+): {
+  appliedJobIds: number[];
+  appliedHrIds: number[];
+  externalOpenedJobIds: number[];
+  recentApps: Array<Record<string, unknown>>;
+} {
+  const appliedJobRows = db
+    .prepare(
+      `SELECT DISTINCT job_id
+       FROM applications
+       WHERE student_id = ? AND job_id IS NOT NULL AND ${VERIFIED_SUBMITTED_SQL}
+       LIMIT 400`
+    )
+    .all(userId) as Array<{ job_id: number }>;
+
+  const appliedHrRows = db
+    .prepare(
+      `SELECT DISTINCT hr_contact_id
+       FROM applications
+       WHERE student_id = ? AND hr_contact_id IS NOT NULL AND ${VERIFIED_SUBMITTED_SQL}
+       LIMIT 200`
+    )
+    .all(userId) as Array<{ hr_contact_id: number }>;
+
+  const externalOpenedRows = db
+    .prepare(
+      `SELECT DISTINCT job_id
+       FROM applications
+       WHERE student_id = ? AND job_id IS NOT NULL AND status = 'external_opened'
+       LIMIT 200`
+    )
+    .all(userId) as Array<{ job_id: number }>;
+
+  const recentApps = db
+    .prepare(
+      `SELECT job_id, hr_contact_id, company, role_title, channel, match_score, status,
+              verified_submission, email_message_id, external_confirmed_at, opened_at, delivery_note,
+              hr_replied, reply_summary, interview_round, interview_date, interview_mode,
+              meeting_link, applied_at
+       FROM applications
+       WHERE student_id = ? AND ${VERIFIED_SUBMITTED_SQL}
+       ORDER BY hr_replied DESC, updated_at DESC, id DESC
+       LIMIT ?`
+    )
+    .all(userId, recentLimit) as Array<Record<string, unknown>>;
+
+  return {
+    appliedJobIds: appliedJobRows
+      .map((r) => Number(r.job_id))
+      .filter((id) => Number.isFinite(id) && id > 0),
+    appliedHrIds: appliedHrRows
+      .map((r) => Number(r.hr_contact_id))
+      .filter((id) => Number.isFinite(id) && id > 0),
+    externalOpenedJobIds: externalOpenedRows
+      .map((r) => Number(r.job_id))
+      .filter((id) => Number.isFinite(id) && id > 0),
+    recentApps,
+  };
+}
+
+export function restoreVerifiedSyncAppState(
+  db: DatabaseSync,
+  userId: number,
+  primaryRole: string,
+  data: {
+    appliedJobIds?: number[];
+    appliedHrIds?: number[];
+    externalOpenedJobIds?: number[];
+    recentApps?: CompactAppDelta[];
+  }
+): void {
+  if (Array.isArray(data.appliedJobIds) && data.appliedJobIds.length > 0) {
+    const updAppJob = db.prepare(
+      `UPDATE applications
+       SET status = 'applied',
+           verified_submission = 1,
+           delivery_note = CASE
+             WHEN delivery_note = '' OR delivery_note LIKE 'Opened external%' OR delivery_note = 'Saved to 1-Click Queue'
+             THEN 'Verified submission restored from session sync'
+             ELSE delivery_note
+           END,
+           updated_at = datetime('now')
+       WHERE student_id = ? AND job_id = ? AND verified_submission = 0`
+    );
+    const insAppJob = db.prepare(
+      `INSERT INTO applications
+        (student_id, job_id, company, role_title, channel, match_score, status, verified_submission, apply_url, recipient_email, delivery_note, applied_at, updated_at)
+       SELECT ?, j.id, j.company, j.title, j.source, 84, 'applied', 1, j.apply_url, j.hr_email,
+              'Verified submission restored from session sync', datetime('now'), datetime('now')
+       FROM jobs j
+       WHERE j.id = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM applications a WHERE a.student_id = ? AND a.job_id = j.id
+         )`
+    );
+    for (const jid of data.appliedJobIds) {
+      if (jid > 0) {
+        updAppJob.run(userId, jid);
+        insAppJob.run(userId, jid, userId);
+      }
+    }
+  }
+
+  if (Array.isArray(data.appliedHrIds) && data.appliedHrIds.length > 0) {
+    const updAppHr = db.prepare(
+      `UPDATE applications
+       SET status = 'applied',
+           verified_submission = 1,
+           delivery_note = CASE
+             WHEN delivery_note = '' OR delivery_note LIKE 'Opened external%' OR delivery_note = 'Saved to 1-Click Queue'
+             THEN 'Verified submission restored from session sync'
+             ELSE delivery_note
+           END,
+           updated_at = datetime('now')
+       WHERE student_id = ? AND hr_contact_id = ? AND verified_submission = 0`
+    );
+    const insAppHr = db.prepare(
+      `INSERT INTO applications
+        (student_id, hr_contact_id, company, role_title, channel, match_score, status, verified_submission, apply_url, recipient_email, delivery_note, applied_at, updated_at)
+       SELECT ?, h.id, h.company, ?, 'hr_email', 86, 'applied', 1, h.careers_url, h.primary_email,
+              'Verified submission restored from session sync', datetime('now'), datetime('now')
+       FROM hr_contacts h
+       WHERE h.id = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM applications a WHERE a.student_id = ? AND a.hr_contact_id = h.id
+         )`
+    );
+    for (const hrid of data.appliedHrIds) {
+      if (hrid > 0) {
+        updAppHr.run(userId, hrid);
+        insAppHr.run(userId, primaryRole, hrid, userId);
+      }
+    }
+  }
+
+  if (Array.isArray(data.externalOpenedJobIds) && data.externalOpenedJobIds.length > 0) {
+    const insOpenedJob = db.prepare(
+      `INSERT INTO applications
+        (student_id, job_id, company, role_title, channel, match_score, status, verified_submission, apply_url, recipient_email, delivery_note, opened_at, applied_at, updated_at)
+       SELECT ?, j.id, j.company, j.title, j.source, 84, 'external_opened', 0, j.apply_url, j.hr_email,
+              'Opened external application link (awaiting submission confirmation)', datetime('now'), datetime('now'), datetime('now')
+       FROM jobs j
+       WHERE j.id = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM applications a WHERE a.student_id = ? AND a.job_id = j.id
+         )`
+    );
+    for (const jid of data.externalOpenedJobIds) {
+      if (jid > 0) insOpenedJob.run(userId, jid, userId);
+    }
+  }
+
+  if (Array.isArray(data.recentApps)) {
+    const findByJob = db.prepare(
+      "SELECT id, status, verified_submission FROM applications WHERE student_id = ? AND job_id = ? LIMIT 1"
+    );
+    const findByHr = db.prepare(
+      "SELECT id, status, verified_submission FROM applications WHERE student_id = ? AND hr_contact_id = ? LIMIT 1"
+    );
+    const findByComp = db.prepare(
+      "SELECT id, status, verified_submission FROM applications WHERE student_id = ? AND lower(company) = lower(?) AND lower(role_title) = lower(?) LIMIT 1"
+    );
+    const updateApp = db.prepare(
+      `UPDATE applications
+       SET status = ?,
+           verified_submission = MAX(verified_submission, ?),
+           email_message_id = CASE WHEN ? != '' THEN ? ELSE email_message_id END,
+           external_confirmed_at = CASE WHEN ? != '' THEN ? ELSE external_confirmed_at END,
+           opened_at = CASE WHEN ? != '' THEN ? ELSE opened_at END,
+           delivery_note = CASE WHEN ? != '' THEN ? ELSE delivery_note END,
+           hr_replied = MAX(hr_replied, ?),
+           reply_summary = CASE WHEN ? != '' THEN ? ELSE reply_summary END,
+           interview_round = CASE WHEN ? != '' THEN ? ELSE interview_round END,
+           interview_date = CASE WHEN ? != '' THEN ? ELSE interview_date END,
+           interview_mode = CASE WHEN ? != '' THEN ? ELSE interview_mode END,
+           meeting_link = CASE WHEN ? != '' THEN ? ELSE meeting_link END,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    );
+    const insertApp = db.prepare(
+      `INSERT INTO applications
+        (student_id, job_id, hr_contact_id, company, role_title, channel, match_score, status, verified_submission, email_message_id, external_confirmed_at, opened_at, delivery_note, hr_replied, reply_summary, interview_round, interview_date, interview_mode, meeting_link, applied_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+    );
+
+    for (const a of data.recentApps) {
+      const status = String(a.status || "");
+      const isExternalOpened = status === "external_opened";
+      const deliveryNote = String(a.delivery_note || "");
+      const hasVerifiedProof =
+        SUBMITTED_STATUSES_SET.has(status) &&
+        (Number(a.verified_submission) === 1 ||
+          Boolean(a.email_message_id) ||
+          Boolean(a.external_confirmed_at) ||
+          deliveryNote.startsWith("Delivered ") ||
+          deliveryNote.startsWith("User confirmed external website submission") ||
+          deliveryNote.startsWith("Verified submission restored"));
+
+      if (!isExternalOpened && !hasVerifiedProof) {
+        continue;
+      }
+
+      if (a.channel === "gmail_sync") {
+        const check = classifyJobEmail(
+          a.role_title || "",
+          a.reply_summary || "",
+          "",
+          a.company || ""
+        );
+        const isQueuedOrUnreplied =
+          status === "queued" ||
+          (!a.hr_replied && !["offer", "placed", "interview"].includes(status));
+        if (isQueuedOrUnreplied || check.excluded || !check.isJobRelated) {
+          continue;
+        }
+      }
+
+      const verifiedVal = isExternalOpened ? 0 : 1;
+      const existing =
+        (a.job_id ? findByJob.get(userId, a.job_id) : undefined) ||
+        (a.hr_contact_id ? findByHr.get(userId, a.hr_contact_id) : undefined) ||
+        findByComp.get(userId, a.company, a.role_title);
+
+      if (existing && (existing as { id?: number }).id) {
+        const exRow = existing as { id: number; status?: string; verified_submission?: number };
+        if (
+          isExternalOpened &&
+          Number(exRow.verified_submission) === 1 &&
+          SUBMITTED_STATUSES_SET.has(String(exRow.status || ""))
+        ) {
+          continue;
+        }
+        updateApp.run(
+          status,
+          verifiedVal,
+          a.email_message_id || "",
+          a.email_message_id || "",
+          a.external_confirmed_at || "",
+          a.external_confirmed_at || "",
+          a.opened_at || "",
+          a.opened_at || "",
+          deliveryNote,
+          deliveryNote,
+          a.hr_replied || 0,
+          a.reply_summary || "",
+          a.reply_summary || "",
+          a.interview_round || "",
+          a.interview_round || "",
+          a.interview_date || "",
+          a.interview_date || "",
+          a.interview_mode || "",
+          a.interview_mode || "",
+          a.meeting_link || "",
+          a.meeting_link || "",
+          Number(exRow.id)
+        );
+      } else if (a.company) {
+        insertApp.run(
+          userId,
+          a.job_id,
+          a.hr_contact_id,
+          a.company,
+          a.role_title || "Software Engineer",
+          a.channel || "portal",
+          a.match_score || 84,
+          status,
+          verifiedVal,
+          a.email_message_id || "",
+          a.external_confirmed_at || "",
+          a.opened_at || (isExternalOpened ? a.applied_at || new Date().toISOString() : ""),
+          deliveryNote ||
+            (isExternalOpened
+              ? "Opened external application link (awaiting submission confirmation)"
+              : "Verified submission restored from session sync"),
+          a.hr_replied || 0,
+          a.reply_summary || "",
+          a.interview_round || "",
+          a.interview_date || "",
+          a.interview_mode || "",
+          a.meeting_link || "",
+          a.applied_at || new Date().toISOString()
+        );
+      }
+    }
+  }
 }
 
 declare global {
@@ -299,40 +598,12 @@ export async function saveServerlessStateOverlay(userId: number): Promise<void> 
       )
       .all(userId) as Array<Record<string, unknown>>;
 
-    const appCountRow = db
-      .prepare("SELECT COUNT(*) as c FROM applications WHERE student_id = ?")
-      .get(userId) as { c: number } | undefined;
-    const totalApps = Number(appCountRow?.c || 0);
-
-    const appliedJobRows = db
-      .prepare(
-        "SELECT DISTINCT job_id FROM applications WHERE student_id = ? AND job_id IS NOT NULL LIMIT 400"
-      )
-      .all(userId) as Array<{ job_id: number }>;
-    const appliedHrRows = db
-      .prepare(
-        "SELECT DISTINCT hr_contact_id FROM applications WHERE student_id = ? AND hr_contact_id IS NOT NULL LIMIT 200"
-      )
-      .all(userId) as Array<{ hr_contact_id: number }>;
-
-    const appliedJobIds = appliedJobRows
-      .map((r) => Number(r.job_id))
-      .filter((id) => Number.isFinite(id) && id > 0);
-    const appliedHrIds = appliedHrRows
-      .map((r) => Number(r.hr_contact_id))
-      .filter((id) => Number.isFinite(id) && id > 0);
-
-    const recentAppRows = db
-      .prepare(
-        `SELECT job_id, hr_contact_id, company, role_title, channel, match_score, status,
-                hr_replied, reply_summary, interview_round, interview_date, interview_mode,
-                meeting_link, applied_at
-         FROM applications
-         WHERE student_id = ?
-         ORDER BY hr_replied DESC, updated_at DESC, id DESC
-         LIMIT 25`
-      )
-      .all(userId) as Array<Record<string, unknown>>;
+    const {
+      appliedJobIds,
+      appliedHrIds,
+      externalOpenedJobIds,
+      recentApps: recentAppRows,
+    } = queryVerifiedSyncAppState(db, userId, 25);
 
     const recentInboxRows = db
       .prepare(
@@ -448,9 +719,10 @@ export async function saveServerlessStateOverlay(userId: number): Promise<void> 
         badge_earned: String(iv.badge_earned || ""),
         last_completed_at: String(iv.last_completed_at || ""),
       })),
-      realtimeCleanV22: true,
+      verifiedSubmissionsV23: true,
       appliedJobIds: appliedJobIds.length > 0 ? appliedJobIds : undefined,
       appliedHrIds: appliedHrIds.length > 0 ? appliedHrIds : undefined,
+      externalOpenedJobIds: externalOpenedJobIds.length > 0 ? externalOpenedJobIds : undefined,
       recentApps: recentAppRows.slice(0, appsLimit).map((a) => ({
         job_id: a.job_id !== null && a.job_id !== undefined ? Number(a.job_id) : null,
         hr_contact_id:
@@ -462,6 +734,11 @@ export async function saveServerlessStateOverlay(userId: number): Promise<void> 
         channel: String(a.channel || "portal"),
         match_score: Number(a.match_score || 80),
         status: String(a.status || "applied"),
+        verified_submission: Number(a.verified_submission || 0),
+        email_message_id: String(a.email_message_id || "").slice(0, 120),
+        external_confirmed_at: String(a.external_confirmed_at || ""),
+        opened_at: String(a.opened_at || ""),
+        delivery_note: snippetLimit >= 75 ? String(a.delivery_note || "").slice(0, 100) : undefined,
         hr_replied: Number(a.hr_replied || 0),
         reply_summary: String(a.reply_summary || "").slice(0, snippetLimit),
         interview_round: String(a.interview_round || ""),
@@ -509,9 +786,10 @@ export async function saveServerlessStateOverlay(userId: number): Promise<void> 
         profile: buildPayload(0, 0, 0, 0).profile,
         subscription: buildPayload(0, 0, 0, 0).subscription,
         interviewProgress: buildPayload(0, 0, 0, 0).interviewProgress,
-        realtimeCleanV22: true,
+        verifiedSubmissionsV23: true,
         appliedJobIds: appliedJobIds.slice(0, 100),
         appliedHrIds: appliedHrIds.slice(0, 50),
+        externalOpenedJobIds: externalOpenedJobIds.slice(0, 50),
       });
     }
 
@@ -822,128 +1100,20 @@ export function applyServerlessStateOverlay(
       }
     })();
 
-    // 5, 6, 7. ONLY restore applications & inbox if payload has realtimeCleanV22 flag
-    // (Prevents stale cookies from re-injecting legacy 2,043 fake apps and simulated replies)
-    if (payload.realtimeCleanV22 === true) {
-      // Restore specific applied job IDs & HR contact IDs across cold containers
-      if (Array.isArray(payload.appliedJobIds) && payload.appliedJobIds.length > 0) {
-        const insAppJob = db.prepare(
-          `INSERT OR IGNORE INTO applications
-            (student_id, job_id, company, role_title, channel, match_score, status, apply_url, recipient_email, delivery_note, applied_at, updated_at)
-           SELECT ?, j.id, j.company, j.title, j.source, 84, 'applied', j.apply_url, j.hr_email,
-                  'Auto-applied via 1-Click Autopilot', datetime('now'), datetime('now')
-           FROM jobs j
-           WHERE j.id = ?`
-        );
-        for (const jid of payload.appliedJobIds) {
-          if (jid > 0) insAppJob.run(userId, jid);
-        }
-      }
-
-      if (Array.isArray(payload.appliedHrIds) && payload.appliedHrIds.length > 0) {
-        const insAppHr = db.prepare(
-          `INSERT OR IGNORE INTO applications
-            (student_id, hr_contact_id, company, role_title, channel, match_score, status, apply_url, recipient_email, delivery_note, applied_at, updated_at)
-           SELECT ?, h.id, h.company, ?, 'hr_email', 86, 'applied', h.careers_url, h.primary_email,
-                  'Auto-applied via 1-Click Autopilot with tailored cover letter & resume profile', datetime('now'), datetime('now')
-           FROM hr_contacts h
-           WHERE h.id = ?`
-        );
-        for (const hrid of payload.appliedHrIds) {
-          if (hrid > 0) insAppHr.run(userId, primaryRole, hrid);
-        }
-      }
-
-      // Upsert recent application statuses / HR replies (skip non-HR gmail_sync noise)
-      if (Array.isArray(payload.recentApps)) {
-        const findByJob = db.prepare(
-          "SELECT id FROM applications WHERE student_id = ? AND job_id = ? LIMIT 1"
-        );
-        const findByHr = db.prepare(
-          "SELECT id FROM applications WHERE student_id = ? AND hr_contact_id = ? LIMIT 1"
-        );
-        const findByComp = db.prepare(
-          "SELECT id FROM applications WHERE student_id = ? AND lower(company) = lower(?) AND lower(role_title) = lower(?) LIMIT 1"
-        );
-        const updateApp = db.prepare(
-          `UPDATE applications
-           SET status = ?,
-               hr_replied = MAX(hr_replied, ?),
-               reply_summary = CASE WHEN ? != '' THEN ? ELSE reply_summary END,
-               interview_round = CASE WHEN ? != '' THEN ? ELSE interview_round END,
-               interview_date = CASE WHEN ? != '' THEN ? ELSE interview_date END,
-               interview_mode = CASE WHEN ? != '' THEN ? ELSE interview_mode END,
-               meeting_link = CASE WHEN ? != '' THEN ? ELSE meeting_link END,
-               updated_at = datetime('now')
-           WHERE id = ?`
-        );
-        const insertApp = db.prepare(
-          `INSERT INTO applications
-            (student_id, job_id, hr_contact_id, company, role_title, channel, match_score, status, hr_replied, reply_summary, interview_round, interview_date, interview_mode, meeting_link, applied_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
-        );
-
-        for (const a of payload.recentApps) {
-          if (a.channel === "gmail_sync") {
-            const check = classifyJobEmail(
-              a.role_title || "",
-              a.reply_summary || "",
-              "",
-              a.company || ""
-            );
-            const isQueuedOrUnreplied =
-              a.status === "queued" ||
-              (!a.hr_replied && !["offer", "placed", "interview"].includes(a.status));
-            if (isQueuedOrUnreplied || check.excluded || !check.isJobRelated) {
-              continue;
-            }
-          }
-          const existing =
-            (a.job_id ? findByJob.get(userId, a.job_id) : undefined) ||
-            (a.hr_contact_id ? findByHr.get(userId, a.hr_contact_id) : undefined) ||
-            findByComp.get(userId, a.company, a.role_title);
-          if (existing && (existing as { id?: number }).id) {
-            updateApp.run(
-              a.status,
-              a.hr_replied,
-              a.reply_summary,
-              a.reply_summary,
-              a.interview_round,
-              a.interview_round,
-              a.interview_date,
-              a.interview_date,
-              a.interview_mode,
-              a.interview_mode,
-              a.meeting_link,
-              a.meeting_link,
-              Number((existing as { id: number }).id)
-            );
-          } else if (a.company) {
-            insertApp.run(
-              userId,
-              a.job_id,
-              a.hr_contact_id,
-              a.company,
-              a.role_title || "Software Engineer",
-              a.channel || "portal",
-              a.match_score || 84,
-              a.status || "applied",
-              a.hr_replied || 0,
-              a.reply_summary || "",
-              a.interview_round || "",
-              a.interview_date || "",
-              a.interview_mode || "",
-              a.meeting_link || "",
-              a.applied_at || new Date().toISOString()
-            );
-          }
-        }
-      }
+    // 5, 6, 7. ONLY restore applications & inbox if payload has verifiedSubmissionsV23 flag
+    // (Prevents stale V22 cookies from re-injecting legacy unverified apps and inflated counts)
+    if (payload.verifiedSubmissionsV23 === true) {
+      restoreVerifiedSyncAppState(db, userId, primaryRole, {
+        appliedJobIds: payload.appliedJobIds,
+        appliedHrIds: payload.appliedHrIds,
+        externalOpenedJobIds: payload.externalOpenedJobIds,
+        recentApps: payload.recentApps,
+      });
 
       // Upsert recent Gmail messages
       if (Array.isArray(payload.recentInbox)) {
         const findCompanyApp = db.prepare(
-          "SELECT id FROM applications WHERE student_id = ? AND lower(company) LIKE ? ORDER BY hr_replied DESC, id DESC LIMIT 1"
+          `SELECT id FROM applications WHERE student_id = ? AND lower(company) LIKE ? AND ${VERIFIED_SUBMITTED_SQL} ORDER BY hr_replied DESC, id DESC LIMIT 1`
         );
         const upsertMsg = db.prepare(
           `INSERT INTO gmail_messages

@@ -1,4 +1,4 @@
-import { getDb } from "./db";
+import { getDb, VERIFIED_SUBMITTED_SQL } from "./db";
 import { sendHrEmail } from "./email-service";
 import { decryptSecret } from "./crypto";
 import { ensureLinkedInProfileSync, LinkedInProfileRecord } from "./linkedin-profile";
@@ -9,7 +9,7 @@ import {
   extractRelevantTechForTarget,
   generateTailoredCoverLetter,
 } from "./cover-letter-engine";
-import { resolveCandidateResumeAttachment } from "./pdf-resume-builder";
+import { resolveRequiredResumeAttachment } from "./pdf-resume-builder";
 import {
   extractSkillsFromText,
   isCorruptedFieldValue,
@@ -2056,6 +2056,10 @@ export async function runAutoApplyWorkflow(
   suggestedUpgrade: string | null;
   quotaMessage: string;
   requiresGmailConnect?: boolean;
+  resumeMissing?: boolean;
+  deliveryError?: string;
+  error?: string;
+  emailsFailed?: number;
   subscription?: ReturnType<typeof getUserSubscription>;
   externalApplyQueue?: ExternalApplyQueueItem[];
   summary: string;
@@ -2081,19 +2085,18 @@ export async function runAutoApplyWorkflow(
         )
         .all();
 
-  // If triggered by a student who does not have verified Gmail credentials, return honest requirement immediately
+  // If triggered by a student, fail closed upfront when no uploaded resume or verified email exists
   if (specificStudentId) {
+    const studentSub = getUserSubscription(specificStudentId);
+    const actualPlanId = studentSub.plan.id;
     const studentProf = getStudentProfileById(specificStudentId, true);
-    const hasActiveOutreach = Boolean(
-      (studentProf?.smtp_verified && studentProf?.smtp_user && studentProf?.smtp_pass) ||
-      studentProf?.google_gmail_connected
-    );
-    if (!hasActiveOutreach) {
+    const resumeGate = resolveRequiredResumeAttachment(specificStudentId, studentProf, studentProf);
+    if (!resumeGate.ok) {
       const currentTracked = Number(
         (
           db
             .prepare(
-              "SELECT COUNT(*) as c FROM applications WHERE student_id = ? AND status != 'queued'"
+              `SELECT COUNT(*) as c FROM applications WHERE student_id = ? AND ${VERIFIED_SUBMITTED_SQL}`
             )
             .get(specificStudentId) as { c?: number } | undefined
         )?.c || 0
@@ -2109,7 +2112,46 @@ export async function runAutoApplyWorkflow(
         totalAppliedNow: 0,
         totalTrackedForStudent: currentTracked,
         unappliedRemaining: 0,
-        planId: "free_trial",
+        planId: actualPlanId,
+        quotaReached: false,
+        hrQuotaReached: false,
+        suggestedUpgrade: null,
+        quotaMessage: "",
+        resumeMissing: true,
+        deliveryError: resumeGate.error,
+        error: resumeGate.error,
+        emailsFailed: 0,
+        externalApplyQueue: [],
+        summary: resumeGate.error,
+      };
+    }
+
+    const hasActiveOutreach = Boolean(
+      (studentProf?.smtp_verified && studentProf?.smtp_user && studentProf?.smtp_pass) ||
+      studentProf?.google_gmail_connected
+    );
+    if (!hasActiveOutreach) {
+      const currentTracked = Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) as c FROM applications WHERE student_id = ? AND ${VERIFIED_SUBMITTED_SQL}`
+            )
+            .get(specificStudentId) as { c?: number } | undefined
+        )?.c || 0
+      );
+      return {
+        studentsProcessed: 1,
+        jobsMatched: 0,
+        hrEmailsSent: 0,
+        hrOutreachApplied: 0,
+        campusApplied: 0,
+        platformJobsApplied: 0,
+        queueItemsAdded: 0,
+        totalAppliedNow: 0,
+        totalTrackedForStudent: currentTracked,
+        unappliedRemaining: 0,
+        planId: actualPlanId,
         quotaReached: false,
         hrQuotaReached: false,
         suggestedUpgrade: null,
@@ -2181,7 +2223,10 @@ export async function runAutoApplyWorkflow(
   let campusApplied = 0;
   let platformJobsApplied = 0;
   let queueItemsAdded = 0;
+  let emailsFailed = 0;
+  let resumeMissing = false;
   let smtpNote = "";
+  const deliveryErrors: string[] = [];
   const externalApplyQueue: ExternalApplyQueueItem[] = [];
 
   let planId = isAdminRun ? "admin_cohort_unlimited" : "ultimate_2500";
@@ -2192,13 +2237,17 @@ export async function runAutoApplyWorkflow(
 
   const insertApp = db.prepare(
     `INSERT INTO applications
-      (student_id, job_id, hr_contact_id, company, role_title, channel, match_score, matched_skills_json, cover_letter, email_subject, status, apply_url, recipient_email, delivery_note)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (student_id, job_id, hr_contact_id, company, role_title, channel, match_score, matched_skills_json, cover_letter, email_subject, status, verified_submission, email_message_id, apply_url, recipient_email, delivery_note)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
 
   const updateQueuedApp = db.prepare(
     `UPDATE applications
      SET status = 'applied',
+         verified_submission = 1,
+         channel = 'hr_email',
+         recipient_email = ?,
+         email_message_id = ?,
          cover_letter = ?,
          email_subject = ?,
          matched_skills_json = ?,
@@ -2208,17 +2257,28 @@ export async function runAutoApplyWorkflow(
      WHERE student_id = ? AND job_id = ? AND status = 'queued'`
   );
 
-  const updateQueuedHrApp = db.prepare(
+  const findNonVerifiedHrApp = db.prepare(
+    `SELECT id FROM applications
+     WHERE student_id = ? AND hr_contact_id = ? AND NOT (${VERIFIED_SUBMITTED_SQL})
+     ORDER BY id DESC LIMIT 1`
+  );
+
+  const updateHrAppById = db.prepare(
     `UPDATE applications
      SET status = 'applied',
+         verified_submission = 1,
+         email_message_id = ?,
          cover_letter = ?,
          email_subject = ?,
          matched_skills_json = ?,
          delivery_note = ?,
          applied_at = datetime('now'),
          updated_at = datetime('now')
-     WHERE student_id = ? AND hr_contact_id = ? AND status = 'queued'`
+     WHERE id = ?`
   );
+
+  const authOrConnRegex =
+    /(?:^|:\s+)535(?:[- ]\d|\s+(?:5\.\d\.\d\s+)?(?:auth|login|password|credentials))|(?:Gmail REST API error|status|HTTP)\s*\(?(?:401|403)\b|\b(?:EAUTH|ETIMEDOUT|ECONNREFUSED)\b|Invalid login|Username and Password not accepted|No email account connected|invalid_grant|OAuth.*expired|access token unavailable|EMAIL_NOT_CONNECTED|RESUME_REQUIRED/i;
 
   for (const sRow of studentRows) {
     const profile = getStudentProfileById(Number(sRow.id), true);
@@ -2226,11 +2286,49 @@ export async function runAutoApplyWorkflow(
     studentsProcessed++;
 
     const resolvedName = profile.linkedin_profile?.fullName?.trim() || profile.full_name;
+    const studentResume = resolveRequiredResumeAttachment(profile.user_id, profile, profile);
+    if (!studentResume.ok) {
+      resumeMissing = true;
+      if (!smtpNote) smtpNote = studentResume.error;
+      deliveryErrors.push(studentResume.error);
+      continue;
+    }
+
+    let remainingHrQuota = Number.POSITIVE_INFINITY;
+    let authOrConnAborted = false;
+    let studentHrQuotaInfo: ReturnType<typeof checkQuotaForStudent> | null = null;
+    const markHrQuotaExhausted = (markOverallIfHrOnly = false) => {
+      hrQuotaReached = true;
+      if (!suggestedUpgrade) {
+        suggestedUpgrade = studentHrQuotaInfo?.suggestedUpgrade
+          ? String(studentHrQuotaInfo.suggestedUpgrade)
+          : "ultimate_2500";
+      }
+      if (!quotaMessage) {
+        quotaMessage =
+          studentHrQuotaInfo?.upgradeMessage ||
+          "You've reached your Direct HR outreach quota for this billing cycle. Upgrade to Ultimate (₹2,500/mo) for Everything Unlimited!";
+      }
+      if (markOverallIfHrOnly && isHrOnlyFilter) {
+        quotaReached = true;
+      }
+    };
+
+    if (!isAdminRun && specificStudentId) {
+      studentHrQuotaInfo = checkQuotaForStudent(profile.user_id, "hr");
+      planId = studentHrQuotaInfo.planId;
+      if (!studentHrQuotaInfo.isUnlimited) {
+        remainingHrQuota = Math.max(0, Number(studentHrQuotaInfo.remaining || 0));
+        if (remainingHrQuota <= 0) {
+          markHrQuotaExhausted(true);
+        }
+      }
+    }
 
     const existingAppliedJobIds = new Set(
       db
         .prepare(
-          "SELECT job_id FROM applications WHERE student_id = ? AND job_id IS NOT NULL AND status != 'queued'"
+          `SELECT job_id FROM applications WHERE student_id = ? AND job_id IS NOT NULL AND ${VERIFIED_SUBMITTED_SQL}`
         )
         .all(profile.user_id)
         .map((r) => Number(r.job_id))
@@ -2243,277 +2341,297 @@ export async function runAutoApplyWorkflow(
         .all(profile.user_id)
         .map((r) => Number(r.job_id))
     );
+    const existingOpenedJobIds = new Set(
+      db
+        .prepare(
+          "SELECT job_id FROM applications WHERE student_id = ? AND job_id IS NOT NULL AND status = 'external_opened'"
+        )
+        .all(profile.user_id)
+        .map((r) => Number(r.job_id))
+    );
     const existingAppliedHrIds = new Set(
       db
         .prepare(
-          "SELECT hr_contact_id FROM applications WHERE student_id = ? AND hr_contact_id IS NOT NULL AND status != 'queued'"
-        )
-        .all(profile.user_id)
-        .map((r) => Number(r.hr_contact_id))
-    );
-    const existingQueuedHrIds = new Set(
-      db
-        .prepare(
-          "SELECT hr_contact_id FROM applications WHERE student_id = ? AND hr_contact_id IS NOT NULL AND status = 'queued'"
+          `SELECT hr_contact_id FROM applications WHERE student_id = ? AND hr_contact_id IS NOT NULL AND ${VERIFIED_SUBMITTED_SQL}`
         )
         .all(profile.user_id)
         .map((r) => Number(r.hr_contact_id))
     );
 
-    // Direct Real HR Outreach Batching (strictly real email sends, up to 10 per batch, zero fake/synthetic apps)
-    if (shouldApplyHrContacts && allHrContacts.length > 0) {
-      const canSendRealEmail = Boolean(
-        (profile.smtp_verified && profile.smtp_user && profile.smtp_pass) ||
-        profile.google_gmail_connected
-      );
+    const canSendRealEmail = Boolean(
+      (profile.smtp_verified && profile.smtp_user && profile.smtp_pass) ||
+      profile.google_gmail_connected
+    );
+    const MAX_SMTP_BATCH = 25;
+    let hrAttempts = 0;
 
-      if (canSendRealEmail) {
-        const unappliedHr = allHrContacts
-          .filter((c) => !existingAppliedHrIds.has(c.id))
-          .map((contact) => ({ contact, ...scoreHrContactForStudent(contact, profile) }))
-          .sort((a, b) => b.score - a.score);
+    // Direct Real HR Outreach Batching (strictly real email sends, zero fake/synthetic apps)
+    if (shouldApplyHrContacts && allHrContacts.length > 0 && studentResume.ok && canSendRealEmail) {
+      const unappliedHr = allHrContacts
+        .filter((c) => !existingAppliedHrIds.has(c.id))
+        .map((contact) => ({ contact, ...scoreHrContactForStudent(contact, profile) }))
+        .sort((a, b) => b.score - a.score);
 
-        let contactsToApply = unappliedHr;
-        if (!isAdminRun && specificStudentId) {
-          const hrQuota = checkQuotaForStudent(
-            profile.user_id,
-            "hr",
-            Math.max(1, unappliedHr.length)
-          );
-          planId = hrQuota.planId;
+      const liveDispatchedHrIds = new Set<number>();
+      const smtpBatch = remainingHrQuota <= 0 ? [] : unappliedHr.slice(0, MAX_SMTP_BATCH);
 
-          if (!hrQuota.isUnlimited) {
-            const allowedHr = Math.max(0, Number(hrQuota.allowedCount || 0));
-            contactsToApply = unappliedHr.slice(0, allowedHr);
-            if (unappliedHr.length > contactsToApply.length) {
-              hrQuotaReached = true;
-              if (!suggestedUpgrade) {
-                suggestedUpgrade = hrQuota.suggestedUpgrade
-                  ? String(hrQuota.suggestedUpgrade)
-                  : "ultimate_2500";
-              }
-              if (!quotaMessage) {
-                quotaMessage =
-                  hrQuota.upgradeMessage ||
-                  "You've reached your Direct HR outreach quota for this billing cycle. Upgrade to Ultimate (₹2,500/mo) for Everything Unlimited!";
-              }
-              if (isHrOnlyFilter || contactsToApply.length === 0) {
-                quotaReached = true;
-              }
-            }
-          }
+      if (remainingHrQuota <= 0 && unappliedHr.length > 0) {
+        markHrQuotaExhausted(true);
+      }
+
+      for (let hIdx = 0; hIdx < smtpBatch.length; hIdx++) {
+        if (remainingHrQuota <= 0) {
+          markHrQuotaExhausted(true);
+          break;
         }
-
-        const liveDispatchedHrIds = new Set<number>();
-        const resumeAttachment = resolveCandidateResumeAttachment(
-          profile.user_id,
-          profile,
-          profile
+        if (hIdx > 0) {
+          // Polite 150ms pacing between real SMTP sends so Gmail never flags rapid bursts
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+        const item = smtpBatch[hIdx];
+        const generatedHr = generateTailoredCoverLetter(profile, {
+          company: item.contact.company,
+          roleTitle: item.suggestedRole,
+          companyType: item.contact.company_type,
+          hrNotes: item.contact.notes,
+          location: item.contact.location,
+          channel: "hr_email",
+        });
+        const subject = generatedHr.subject;
+        const body = generatedHr.body;
+        const matchedHrJson = JSON.stringify(
+          generatedHr.relevantTech.length > 0 ? generatedHr.relevantTech : item.matchedSkills
         );
-        const MAX_SMTP_BATCH = 25;
-        const smtpBatch = contactsToApply.slice(0, MAX_SMTP_BATCH);
 
-        for (let hIdx = 0; hIdx < smtpBatch.length; hIdx++) {
-          if (hIdx > 0) {
-            // Polite 150ms pacing between real SMTP sends so Gmail never flags rapid bursts
-            await new Promise((resolve) => setTimeout(resolve, 150));
+        hrAttempts++;
+        const mailRes = await sendHrEmail({
+          to: item.contact.primary_email,
+          subject,
+          body,
+          replyTo: profile.email,
+          studentName: resolvedName,
+          resumePath: studentResume.source === "disk" ? studentResume.path : undefined,
+          resumeFilename: studentResume.filename,
+          resumeBuffer: studentResume.bytes,
+          resumeContentType: studentResume.contentType,
+          studentSmtp:
+            profile.smtp_verified && profile.smtp_user && profile.smtp_pass
+              ? {
+                  host: profile.smtp_host,
+                  port: profile.smtp_port,
+                  user: profile.smtp_user,
+                  pass: profile.smtp_pass,
+                }
+              : undefined,
+          googleOAuthUserId: profile.google_gmail_connected ? profile.user_id : undefined,
+          requireAttachment: true,
+        });
+
+        if (!mailRes.success) {
+          emailsFailed++;
+          deliveryErrors.push(mailRes.info);
+          if (!smtpNote) smtpNote = mailRes.info;
+          if (authOrConnRegex.test(mailRes.info)) {
+            authOrConnAborted = true;
+            break;
           }
-          const item = smtpBatch[hIdx];
-          const generatedHr = generateTailoredCoverLetter(profile, {
-            company: item.contact.company,
-            roleTitle: item.suggestedRole,
-            companyType: item.contact.company_type,
-            hrNotes: item.contact.notes,
-            location: item.contact.location,
-            channel: "hr_email",
-          });
-          const subject = generatedHr.subject;
-          const body = generatedHr.body;
-          const matchedHrJson = JSON.stringify(
-            generatedHr.relevantTech.length > 0 ? generatedHr.relevantTech : item.matchedSkills
-          );
+          continue;
+        }
 
-          const mailRes = await sendHrEmail({
-            to: item.contact.primary_email,
-            subject,
+        const existingNonVerifiedHr = findNonVerifiedHrApp.get(
+          profile.user_id,
+          item.contact.id
+        ) as { id?: number } | undefined;
+
+        if (existingNonVerifiedHr?.id) {
+          updateHrAppById.run(
+            mailRes.messageId || "",
             body,
-            replyTo: profile.email,
-            studentName: resolvedName,
-            resumePath: profile.resume_path,
-            resumeFilename: resumeAttachment.filename || profile.resume_filename,
-            resumeBuffer: resumeAttachment.bytes,
-            resumeContentType: resumeAttachment.contentType,
-            studentSmtp:
-              profile.smtp_verified && profile.smtp_user && profile.smtp_pass
-                ? {
-                    host: profile.smtp_host,
-                    port: profile.smtp_port,
-                    user: profile.smtp_user,
-                    pass: profile.smtp_pass,
-                  }
-                : undefined,
-            googleOAuthUserId: profile.google_gmail_connected ? profile.user_id : undefined,
-          });
-
-          if (!mailRes.success) {
-            const isAuthOrConnError =
-              /535|EAUTH|ETIMEDOUT|ECONNREFUSED|Invalid login|Username and Password not accepted|No email account connected/i.test(
-                mailRes.info
-              );
-            smtpNote = mailRes.info;
-            if (isAuthOrConnError) {
-              break;
-            }
-            continue;
-          }
-
-          if (existingQueuedHrIds.has(item.contact.id)) {
-            updateQueuedHrApp.run(
-              body,
-              subject,
-              matchedHrJson,
-              mailRes.info,
-              profile.user_id,
-              item.contact.id
-            );
-          } else {
-            insertApp.run(
-              profile.user_id,
-              null,
-              item.contact.id,
-              item.contact.company,
-              item.suggestedRole,
-              "hr_email",
-              item.score,
-              matchedHrJson,
-              body,
-              subject,
-              "applied",
-              item.contact.careers_url,
-              item.contact.primary_email,
-              mailRes.info
-            );
-          }
-
-          liveDispatchedHrIds.add(item.contact.id);
-          hrEmailsSent++;
-          hrOutreachApplied++;
-          jobsMatched++;
+            subject,
+            matchedHrJson,
+            mailRes.info,
+            Number(existingNonVerifiedHr.id)
+          );
+        } else {
+          insertApp.run(
+            profile.user_id,
+            null,
+            item.contact.id,
+            item.contact.company,
+            item.suggestedRole,
+            "hr_email",
+            item.score,
+            matchedHrJson,
+            body,
+            subject,
+            "applied",
+            1,
+            mailRes.messageId || "",
+            item.contact.careers_url,
+            item.contact.primary_email,
+            mailRes.info
+          );
         }
 
-        // Also send real emails for matched job-board listings that expose a valid HR email
-        // (or match a known HR contact email for the same company)
-        const hrByCompanyLower = new Map<string, string>();
-        for (const c of allHrContacts) {
-          if (c.primary_email && /@/.test(c.primary_email)) {
-            const key = c.company.toLowerCase().replace(/[^a-z0-9]/g, "");
-            if (key.length >= 3 && !hrByCompanyLower.has(key)) {
-              hrByCompanyLower.set(key, c.primary_email.trim());
-            }
+        liveDispatchedHrIds.add(item.contact.id);
+        hrEmailsSent++;
+        hrOutreachApplied++;
+        jobsMatched++;
+        if (Number.isFinite(remainingHrQuota)) {
+          remainingHrQuota = Math.max(0, remainingHrQuota - 1);
+          if (remainingHrQuota <= 0) {
+            markHrQuotaExhausted(false);
           }
         }
-        const remainingJobEmailBudget = Math.max(0, MAX_SMTP_BATCH - smtpBatch.length);
-        if (!isHrOnlyFilter && remainingJobEmailBudget > 0 && allJobs.length > 0 && !hrQuotaReached) {
-          const emailJobs = allJobs
-            .map((j) => {
-              const directEmail =
-                j.hr_email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(j.hr_email.trim())
-                  ? j.hr_email.trim()
-                  : hrByCompanyLower.get(j.company.toLowerCase().replace(/[^a-z0-9]/g, "")) || "";
-              return { ...j, resolvedEmail: directEmail };
-            })
-            .filter((j) => !existingAppliedJobIds.has(j.id) && Boolean(j.resolvedEmail))
-            .map((job) => ({ job, ...scoreJobForStudent(job, profile) }))
-            .sort((a, b) => b.score - a.score)
-            .slice(0, remainingJobEmailBudget);
+      }
 
-          for (let jIdx = 0; jIdx < emailJobs.length; jIdx++) {
-            await new Promise((resolve) => setTimeout(resolve, 150));
-            const { job, score, matchedSkills } = emailJobs[jIdx];
-            const generatedJob = generateTailoredCoverLetter(profile, {
-              company: job.company,
-              roleTitle: job.title,
-              jobDescription: job.description,
-              jobTags: job.tags,
-              location: job.location,
-              channel: "hr_email",
-            });
-            const mailRes = await sendHrEmail({
-              to: job.resolvedEmail,
-              subject: generatedJob.subject,
-              body: generatedJob.body,
-              replyTo: profile.email,
-              studentName: resolvedName,
-              resumePath: profile.resume_path,
-              resumeFilename: resumeAttachment.filename || profile.resume_filename,
-              resumeBuffer: resumeAttachment.bytes,
-              resumeContentType: resumeAttachment.contentType,
-              studentSmtp:
-                profile.smtp_verified && profile.smtp_user && profile.smtp_pass
-                  ? {
-                      host: profile.smtp_host,
-                      port: profile.smtp_port,
-                      user: profile.smtp_user,
-                      pass: profile.smtp_pass,
-                    }
-                  : undefined,
-              googleOAuthUserId: profile.google_gmail_connected ? profile.user_id : undefined,
-            });
-            if (!mailRes.success) {
-              const isAuthOrConnError =
-                /535|EAUTH|ETIMEDOUT|ECONNREFUSED|Invalid login|Username and Password not accepted/i.test(
-                  mailRes.info
-                );
-              if (isAuthOrConnError) break;
-              continue;
-            }
-            const jobSkillsJson = JSON.stringify(
-              generatedJob.relevantTech.length > 0 ? generatedJob.relevantTech : matchedSkills
-            );
-            if (existingQueuedJobIds.has(job.id)) {
-              updateQueuedApp.run(
-                generatedJob.body,
-                generatedJob.subject,
-                jobSkillsJson,
-                mailRes.info,
-                profile.user_id,
-                job.id
-              );
-            } else {
-              insertApp.run(
-                profile.user_id,
-                job.id,
-                null,
-                job.company,
-                job.title,
-                "hr_email",
-                score,
-                jobSkillsJson,
-                generatedJob.body,
-                generatedJob.subject,
-                "applied",
-                job.apply_url,
-                job.resolvedEmail,
-                mailRes.info
-              );
-            }
-            hrEmailsSent++;
-            campusApplied++;
-            jobsMatched++;
-          }
+      if (specificStudentId && smtpBatch.length > 0 && hrOutreachApplied > 0) {
+        publishRealtimeEvent({
+          type: "auto_apply_progress",
+          userId: profile.user_id,
+          data: {
+            stage: "hr",
+            completed: hrOutreachApplied,
+            total: hrAttempts || smtpBatch.length,
+            planId,
+          },
+        });
+      }
+    }
+
+    // Also send real emails for matched job-board listings that expose a valid HR email
+    // (or match a known HR contact email for the same company)
+    const hrByCompanyLower = new Map<string, string>();
+    for (const c of allHrContacts) {
+      if (c.primary_email && /@/.test(c.primary_email)) {
+        const key = c.company.toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (key.length >= 3 && !hrByCompanyLower.has(key)) {
+          hrByCompanyLower.set(key, c.primary_email.trim());
         }
+      }
+    }
+    const remainingJobEmailBudget = Math.max(0, MAX_SMTP_BATCH - hrAttempts);
+    if (
+      !isHrOnlyFilter &&
+      studentResume.ok &&
+      canSendRealEmail &&
+      remainingJobEmailBudget > 0 &&
+      allJobs.length > 0 &&
+      !hrQuotaReached &&
+      remainingHrQuota > 0 &&
+      !authOrConnAborted
+    ) {
+      const emailJobs = allJobs
+        .map((j) => {
+          const directEmail =
+            j.hr_email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(j.hr_email.trim())
+              ? j.hr_email.trim()
+              : hrByCompanyLower.get(j.company.toLowerCase().replace(/[^a-z0-9]/g, "")) || "";
+          return { ...j, resolvedEmail: directEmail };
+        })
+        .filter(
+          (j) =>
+            !existingAppliedJobIds.has(j.id) &&
+            !existingOpenedJobIds.has(j.id) &&
+            Boolean(j.resolvedEmail)
+        )
+        .map((job) => ({ job, ...scoreJobForStudent(job, profile) }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, remainingJobEmailBudget);
 
-        if (specificStudentId && hrOutreachApplied > 0) {
-          publishRealtimeEvent({
-            type: "auto_apply_progress",
-            userId: profile.user_id,
-            data: {
-              stage: "hr",
-              completed: hrOutreachApplied,
-              total: smtpBatch.length,
-              planId,
-            },
-          });
+      for (let jIdx = 0; jIdx < emailJobs.length; jIdx++) {
+        if (remainingHrQuota <= 0) {
+          markHrQuotaExhausted(false);
+          break;
+        }
+        if (hrAttempts > 0 || jIdx > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+        const { job, score, matchedSkills } = emailJobs[jIdx];
+        const generatedJob = generateTailoredCoverLetter(profile, {
+          company: job.company,
+          roleTitle: job.title,
+          jobDescription: job.description,
+          jobTags: job.tags,
+          location: job.location,
+          channel: "hr_email",
+        });
+        const mailRes = await sendHrEmail({
+          to: job.resolvedEmail,
+          subject: generatedJob.subject,
+          body: generatedJob.body,
+          replyTo: profile.email,
+          studentName: resolvedName,
+          resumePath: studentResume.source === "disk" ? studentResume.path : undefined,
+          resumeFilename: studentResume.filename,
+          resumeBuffer: studentResume.bytes,
+          resumeContentType: studentResume.contentType,
+          studentSmtp:
+            profile.smtp_verified && profile.smtp_user && profile.smtp_pass
+              ? {
+                  host: profile.smtp_host,
+                  port: profile.smtp_port,
+                  user: profile.smtp_user,
+                  pass: profile.smtp_pass,
+                }
+              : undefined,
+          googleOAuthUserId: profile.google_gmail_connected ? profile.user_id : undefined,
+          requireAttachment: true,
+        });
+        if (!mailRes.success) {
+          emailsFailed++;
+          deliveryErrors.push(mailRes.info);
+          if (!smtpNote) smtpNote = mailRes.info;
+          if (authOrConnRegex.test(mailRes.info)) {
+            authOrConnAborted = true;
+            break;
+          }
+          continue;
+        }
+        const jobSkillsJson = JSON.stringify(
+          generatedJob.relevantTech.length > 0 ? generatedJob.relevantTech : matchedSkills
+        );
+        if (existingQueuedJobIds.has(job.id)) {
+          updateQueuedApp.run(
+            job.resolvedEmail,
+            mailRes.messageId || "",
+            generatedJob.body,
+            generatedJob.subject,
+            jobSkillsJson,
+            mailRes.info,
+            profile.user_id,
+            job.id
+          );
+        } else {
+          insertApp.run(
+            profile.user_id,
+            job.id,
+            null,
+            job.company,
+            job.title,
+            "hr_email",
+            score,
+            jobSkillsJson,
+            generatedJob.body,
+            generatedJob.subject,
+            "applied",
+            1,
+            mailRes.messageId || "",
+            job.apply_url,
+            job.resolvedEmail,
+            mailRes.info
+          );
+        }
+        existingAppliedJobIds.add(job.id);
+        existingQueuedJobIds.delete(job.id);
+        hrEmailsSent++;
+        campusApplied++;
+        jobsMatched++;
+        if (Number.isFinite(remainingHrQuota)) {
+          remainingHrQuota = Math.max(0, remainingHrQuota - 1);
+          if (remainingHrQuota <= 0) {
+            markHrQuotaExhausted(false);
+          }
         }
       }
     }
@@ -2527,6 +2645,7 @@ export async function runAutoApplyWorkflow(
           (j) =>
             !existingAppliedJobIds.has(j.id) &&
             !existingQueuedJobIds.has(j.id) &&
+            !existingOpenedJobIds.has(j.id) &&
             j.apply_url &&
             /^https?:\/\//i.test(j.apply_url)
         )
@@ -2546,14 +2665,10 @@ export async function runAutoApplyWorkflow(
           if (!quotaMessage) quotaMessage = jobQuota.upgradeMessage;
         }
 
-        const resumeAttachmentExt = resolveCandidateResumeAttachment(
-          profile.user_id,
-          profile,
-          profile
-        );
         const canEmailExt = Boolean(
-          (profile.smtp_verified && profile.smtp_user && profile.smtp_pass) ||
-            profile.google_gmail_connected
+          studentResume.ok &&
+            ((profile.smtp_verified && profile.smtp_user && profile.smtp_pass) ||
+              profile.google_gmail_connected)
         );
 
         // Probe top 6 external sites in parallel for direct recruiting mailto: links (1.8s cap)
@@ -2578,17 +2693,24 @@ export async function runAutoApplyWorkflow(
           const extSkillsJson = JSON.stringify(extSkills);
 
           // If the external job page exposed a real recruiting email and HR quota allows, email directly
-          if (discoveredEmail && canEmailExt && !hrQuotaReached) {
+          if (
+            discoveredEmail &&
+            canEmailExt &&
+            studentResume.ok &&
+            !hrQuotaReached &&
+            remainingHrQuota > 0 &&
+            !authOrConnAborted
+          ) {
             const mailRes = await sendHrEmail({
               to: discoveredEmail,
               subject: generatedExt.subject,
               body: generatedExt.body,
               replyTo: profile.email,
               studentName: resolvedName,
-              resumePath: profile.resume_path,
-              resumeFilename: resumeAttachmentExt.filename || profile.resume_filename,
-              resumeBuffer: resumeAttachmentExt.bytes,
-              resumeContentType: resumeAttachmentExt.contentType,
+              resumePath: studentResume.source === "disk" ? studentResume.path : undefined,
+              resumeFilename: studentResume.filename,
+              resumeBuffer: studentResume.bytes,
+              resumeContentType: studentResume.contentType,
               studentSmtp:
                 profile.smtp_verified && profile.smtp_user && profile.smtp_pass
                   ? {
@@ -2599,6 +2721,7 @@ export async function runAutoApplyWorkflow(
                     }
                   : undefined,
               googleOAuthUserId: profile.google_gmail_connected ? profile.user_id : undefined,
+              requireAttachment: true,
             });
             if (mailRes.success) {
               insertApp.run(
@@ -2613,15 +2736,33 @@ export async function runAutoApplyWorkflow(
                 generatedExt.body,
                 generatedExt.subject,
                 "applied",
+                1,
+                mailRes.messageId || "",
                 job.apply_url,
                 discoveredEmail,
                 mailRes.info
               );
+              existingAppliedJobIds.add(job.id);
+              existingQueuedJobIds.delete(job.id);
               hrEmailsSent++;
               platformJobsApplied++;
               jobsMatched++;
+              if (Number.isFinite(remainingHrQuota)) {
+                remainingHrQuota = Math.max(0, remainingHrQuota - 1);
+                if (remainingHrQuota <= 0) {
+                  markHrQuotaExhausted(false);
+                }
+              }
               continue;
             }
+            emailsFailed++;
+            deliveryErrors.push(mailRes.info);
+            if (!smtpNote) smtpNote = mailRes.info;
+            if (authOrConnRegex.test(mailRes.info)) {
+              authOrConnAborted = true;
+            }
+          } else if (discoveredEmail && canEmailExt && studentResume.ok && remainingHrQuota <= 0) {
+            markHrQuotaExhausted(false);
           }
 
           // Otherwise queue for 1-Click External Site Autofill Launch
@@ -2637,10 +2778,13 @@ export async function runAutoApplyWorkflow(
             generatedExt.body,
             generatedExt.subject,
             "queued",
+            0,
+            "",
             job.apply_url,
             "",
             `Ready for 1-Click External Site Apply (${atsPlatform}) — tailored JD cover letter prepared`
           );
+          existingQueuedJobIds.add(job.id);
           queueItemsAdded++;
           jobsMatched++;
           externalApplyQueue.push({
@@ -2666,16 +2810,16 @@ export async function runAutoApplyWorkflow(
         (
           db
             .prepare(
-              "SELECT COUNT(*) as c FROM applications WHERE student_id = ? AND status != 'queued'"
+              `SELECT COUNT(*) as c FROM applications WHERE student_id = ? AND ${VERIFIED_SUBMITTED_SQL}`
             )
             .get(specificStudentId) as { c?: number } | undefined
         )?.c || 0
       )
     : Number(
         (
-          db.prepare("SELECT COUNT(*) as c FROM applications WHERE status != 'queued'").get() as
-            | { c?: number }
-            | undefined
+          db
+            .prepare(`SELECT COUNT(*) as c FROM applications WHERE ${VERIFIED_SUBMITTED_SQL}`)
+            .get() as { c?: number } | undefined
         )?.c || 0
       );
 
@@ -2692,7 +2836,7 @@ export async function runAutoApplyWorkflow(
       (
         db
           .prepare(
-            "SELECT COUNT(DISTINCT job_id) as c FROM applications WHERE student_id = ? AND job_id IS NOT NULL AND status != 'queued'"
+            `SELECT COUNT(DISTINCT job_id) as c FROM applications WHERE student_id = ? AND job_id IS NOT NULL AND ${VERIFIED_SUBMITTED_SQL}`
           )
           .get(specificStudentId) as { c?: number } | undefined
       )?.c || 0
@@ -2701,7 +2845,7 @@ export async function runAutoApplyWorkflow(
       (
         db
           .prepare(
-            "SELECT COUNT(DISTINCT hr_contact_id) as c FROM applications WHERE student_id = ? AND hr_contact_id IS NOT NULL AND status != 'queued'"
+            `SELECT COUNT(DISTINCT hr_contact_id) as c FROM applications WHERE student_id = ? AND hr_contact_id IS NOT NULL AND ${VERIFIED_SUBMITTED_SQL}`
           )
           .get(specificStudentId) as { c?: number } | undefined
       )?.c || 0
@@ -2711,21 +2855,27 @@ export async function runAutoApplyWorkflow(
       Math.max(0, totalHrInDb - appliedHrForStudent);
   }
 
+  const deliveryError = smtpNote || deliveryErrors[0] || undefined;
+
   const summary =
     quotaReached && totalAppliedNow === 0 && queueItemsAdded === 0
       ? quotaMessage ||
         "Monthly plan quota reached — upgrade to Pro (₹1,500/mo) or Ultimate (₹2,500/mo) for Unlimited Auto-Apply!"
-      : totalAppliedNow > 0 || queueItemsAdded > 0
-        ? `Sent ${hrEmailsSent} real HR email(s) with resume attached${
-            queueItemsAdded > 0
-              ? ` & prepared ${queueItemsAdded} external site application(s) in 1-Click Queue`
-              : ""
-          } — ${totalTrackedForStudent} total submitted tracked!${
-            quotaReached && quotaMessage ? ` (${quotaMessage})` : ""
-          }`
-        : `All available HR contacts & external jobs have been processed (${totalTrackedForStudent} total submitted tracked)!${
-            smtpNote ? ` (${smtpNote})` : ""
-          }`;
+      : hrEmailsSent === 0 && deliveryError
+        ? queueItemsAdded > 0
+          ? `Email dispatch failed (${deliveryError}) — prepared ${queueItemsAdded} external site application(s) in 1-Click Queue (${totalTrackedForStudent} total submitted tracked).`
+          : `Email dispatch failed: ${deliveryError}`
+        : totalAppliedNow > 0 || queueItemsAdded > 0
+          ? `Sent ${hrEmailsSent} real HR email(s) with resume attached${
+              queueItemsAdded > 0
+                ? ` & prepared ${queueItemsAdded} external site application(s) in 1-Click Queue`
+                : ""
+            } — ${totalTrackedForStudent} total submitted tracked!${
+              quotaReached && quotaMessage ? ` (${quotaMessage})` : ""
+            }`
+          : `All available HR contacts & external jobs have been processed (${totalTrackedForStudent} total submitted tracked)!${
+              deliveryError ? ` (${deliveryError})` : ""
+            }`;
 
   db.prepare(
     `INSERT INTO scheduler_runs (triggered_by, students_processed, jobs_matched, hr_emails_sent, queue_items_added, summary)
@@ -2769,6 +2919,13 @@ export async function runAutoApplyWorkflow(
     hrQuotaReached,
     suggestedUpgrade,
     quotaMessage,
+    resumeMissing: resumeMissing || undefined,
+    deliveryError,
+    error:
+      hrEmailsSent === 0 && queueItemsAdded === 0 && deliveryError
+        ? deliveryError
+        : undefined,
+    emailsFailed,
     subscription: subscriptionSnapshot,
     externalApplyQueue,
     summary,

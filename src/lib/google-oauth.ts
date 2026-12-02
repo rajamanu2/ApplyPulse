@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import { getDb } from "./db";
 import { encryptSecret, decryptSecret } from "./crypto";
 import { AUTH_SIGNING_SECRET } from "./serverless-sync";
@@ -218,7 +219,10 @@ async function getValidUserGoogleAccessToken(userId: number): Promise<string | n
     }
   }
 
-  return decryptedAccess || null;
+  if (decryptedAccess && expiresAt > Date.now()) {
+    return decryptedAccess;
+  }
+  return null;
 }
 
 function parseMimeHeaders(headers: Array<{ name: string; value: string }>): Record<string, string> {
@@ -334,6 +338,11 @@ export async function fetchRecentGmailViaRestApi(
   }
 }
 
+function wrapBase64Lines(b64: string): string {
+  const chunks = b64.match(/.{1,76}/g);
+  return chunks ? chunks.join("\r\n") : "";
+}
+
 export async function sendEmailViaGmailRestApi(
   userId: number,
   input: {
@@ -343,8 +352,28 @@ export async function sendEmailViaGmailRestApi(
     replyTo?: string;
     fromName?: string;
     attachment?: { filename: string; content: Buffer; contentType: string };
+    requireAttachment?: boolean;
   }
 ): Promise<{ ok: boolean; messageId?: string; error?: string }> {
+  if (
+    input.requireAttachment !== false &&
+    (!input.attachment ||
+      !Buffer.isBuffer(input.attachment.content) ||
+      input.attachment.content.byteLength === 0)
+  ) {
+    return { ok: false, error: "Resume attachment is required and cannot be empty." };
+  }
+
+  const singleEmailRe = /^[^\s@,;:"'<>\\]+@[^\s@,;:"'<>\\]+\.[^\s@,;:"'<>\\]+$/;
+  const rawTo = String(input.to || "");
+  if (/[\r\n]/.test(rawTo)) {
+    return { ok: false, error: "Invalid recipient email address." };
+  }
+  const cleanTo = rawTo.trim().replace(/^<+|>+$/g, "").trim();
+  if (!cleanTo || !singleEmailRe.test(cleanTo)) {
+    return { ok: false, error: "Invalid recipient email address." };
+  }
+
   const accessToken = await getValidUserGoogleAccessToken(userId);
   if (!accessToken) {
     return { ok: false, error: "Google OAuth access token unavailable or expired" };
@@ -360,29 +389,68 @@ export async function sendEmailViaGmailRestApi(
 
   try {
     let rawMime = "";
-    const cleanSubject = input.subject.replace(/[\r\n]+/g, " ");
+    const cleanSubject = String(input.subject || "").replace(/[\x00-\x1F\x7F\r\n]+/g, " ");
+    const cleanSenderName =
+      String(senderName || "")
+        .replace(/[\x00-\x1F\x7F"<>\\]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim() || "Applicant";
+    const rawSenderEmail = String(senderEmail || "");
+    const candidateSenderEmail =
+      rawSenderEmail && !/[\r\n]/.test(rawSenderEmail)
+        ? rawSenderEmail.trim().replace(/^<+|>+$/g, "").trim()
+        : "";
+    const cleanSenderEmail =
+      candidateSenderEmail && (candidateSenderEmail === "me" || singleEmailRe.test(candidateSenderEmail))
+        ? candidateSenderEmail
+        : "me";
+    const rawReplyTo = input.replyTo ? String(input.replyTo) : "";
+    const cleanReplyTo =
+      rawReplyTo && !/[\r\n]/.test(rawReplyTo)
+        ? rawReplyTo.trim().replace(/^<+|>+$/g, "").trim()
+        : "";
+    const replyToHeader =
+      cleanReplyTo && singleEmailRe.test(cleanReplyTo)
+        ? [`Reply-To: <${cleanReplyTo}>`]
+        : [];
+    const encodedFromName = /[^\x20-\x7E]/.test(cleanSenderName)
+      ? `=?UTF-8?B?${Buffer.from(cleanSenderName, "utf8").toString("base64")}?=`
+      : `"${cleanSenderName}"`;
+    const bodyB64 = wrapBase64Lines(Buffer.from(input.body, "utf8").toString("base64"));
 
-    if (input.attachment && input.attachment.content) {
+    if (input.attachment && Buffer.isBuffer(input.attachment.content) && input.attachment.content.byteLength > 0) {
       const boundary = `boundary_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const attachmentB64 = input.attachment.content.toString("base64");
-      const safeFilename = input.attachment.filename.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const attachmentB64 = wrapBase64Lines(input.attachment.content.toString("base64"));
+      const baseFilename = path.basename(
+        String(input.attachment.filename || "resume.pdf").replace(/\\/g, "/")
+      );
+      const safeFilename =
+        baseFilename.replace(/[^a-zA-Z0-9._-]/g, "_") || "resume.pdf";
+      const rawContentType = String(input.attachment.contentType || "application/pdf")
+        .split(/[\r\n;]/)[0]
+        .replace(/[\x00-\x1F\x7F"]+/g, "")
+        .trim();
+      const safeContentType = /^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/.test(
+        rawContentType
+      )
+        ? rawContentType
+        : "application/pdf";
 
       rawMime = [
-        `From: "${senderName}" <${senderEmail}>`,
-        `To: <${input.to}>`,
-        ...(input.replyTo ? [`Reply-To: <${input.replyTo}>`] : []),
-        `Subject: =?UTF-8?B?${Buffer.from(cleanSubject).toString("base64")}?=`,
+        `From: ${encodedFromName} <${cleanSenderEmail}>`,
+        `To: <${cleanTo}>`,
+        ...replyToHeader,
+        `Subject: =?UTF-8?B?${Buffer.from(cleanSubject, "utf8").toString("base64")}?=`,
         "MIME-Version: 1.0",
         `Content-Type: multipart/mixed; boundary="${boundary}"`,
         "",
         `--${boundary}`,
         'Content-Type: text/plain; charset="UTF-8"',
-        "Content-Transfer-Encoding: 7bit",
+        "Content-Transfer-Encoding: base64",
         "",
-        input.body,
-        "",
+        bodyB64,
         `--${boundary}`,
-        `Content-Type: ${input.attachment.contentType || "application/pdf"}; name="${safeFilename}"`,
+        `Content-Type: ${safeContentType}; name="${safeFilename}"`,
         `Content-Disposition: attachment; filename="${safeFilename}"`,
         "Content-Transfer-Encoding: base64",
         "",
@@ -391,14 +459,15 @@ export async function sendEmailViaGmailRestApi(
       ].join("\r\n");
     } else {
       rawMime = [
-        `From: "${senderName}" <${senderEmail}>`,
-        `To: <${input.to}>`,
-        ...(input.replyTo ? [`Reply-To: <${input.replyTo}>`] : []),
-        `Subject: =?UTF-8?B?${Buffer.from(cleanSubject).toString("base64")}?=`,
+        `From: ${encodedFromName} <${cleanSenderEmail}>`,
+        `To: <${cleanTo}>`,
+        ...replyToHeader,
+        `Subject: =?UTF-8?B?${Buffer.from(cleanSubject, "utf8").toString("base64")}?=`,
+        "MIME-Version: 1.0",
         'Content-Type: text/plain; charset="UTF-8"',
-        "Content-Transfer-Encoding: 7bit",
+        "Content-Transfer-Encoding: base64",
         "",
-        input.body,
+        bodyB64,
       ].join("\r\n");
     }
 

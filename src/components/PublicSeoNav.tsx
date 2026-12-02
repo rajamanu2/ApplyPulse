@@ -1,68 +1,154 @@
-import React from "react";
+"use client";
+
+import React, { useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Briefcase } from "lucide-react";
+import {
+  ArrowRight,
+  Briefcase,
+  Building2,
+  FileCheck2,
+  Globe,
+  Menu,
+  Scale,
+  X,
+  Zap,
+} from "lucide-react";
 import { COMPETITOR_SEO_PAGES, PLATFORM_SEO_PAGES } from "@/lib/seo-config";
+import {
+  ApplyPulseEmblem,
+  SakugaActionButton,
+  SakugaSparkIcon,
+} from "./SakugaNavEffects";
 
 export function PublicSeoHeader() {
+  const [navOpen, setNavOpen] = useState(false);
+
   return (
-    <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-md border-b border-black/5">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-4">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-2.5 font-extrabold text-[#1d1d1f] no-underline"
-        >
-          <span className="inline-flex items-center justify-center rounded-xl bg-[#1d1d1f] text-white p-2">
-            <Briefcase className="w-4 h-4" />
-          </span>
-          <span className="tracking-tight text-base">ApplyPulse</span>
-        </Link>
+    <header className="sticky-top w-100 max-w-full" style={{ zIndex: 40 }}>
+      <nav
+        className="navbar navbar-expand-lg navbar-light navbar-editorial py-2 w-100 max-w-full"
+        aria-label="Primary navigation"
+      >
+        <div className="container-fluid px-3 px-sm-4 px-xl-5">
+          <Link
+            href="/"
+            className="navbar-brand sakuga-brand d-inline-flex align-items-center gap-2 fw-bold text-nowrap text-dark"
+          >
+            <ApplyPulseEmblem />
+            <span className="tracking-tight" style={{ fontSize: "1.06rem" }}>
+              ApplyPulse
+            </span>
+          </Link>
 
-        <nav className="hidden md:flex items-center gap-6 text-xs font-semibold text-[#52525b]">
-          <Link
-            href="/free-ats-resume-checker"
-            className="text-indigo-700 hover:text-indigo-900 no-underline"
+          <button
+            className="navbar-toggler d-lg-none d-inline-flex align-items-center justify-content-center"
+            type="button"
+            aria-controls="applypulse-seo-nav"
+            aria-expanded={navOpen}
+            aria-label="Toggle navigation"
+            onClick={() => setNavOpen((v) => !v)}
           >
-            Free ATS Checker
-          </Link>
-          <Link
-            href="/auto-apply/linkedin"
-            className="hover:text-[#1d1d1f] no-underline"
-          >
-            LinkedIn
-          </Link>
-          <Link
-            href="/auto-apply/naukri"
-            className="hover:text-[#1d1d1f] no-underline"
-          >
-            Naukri
-          </Link>
-          <Link
-            href="/auto-apply/workday"
-            className="hover:text-[#1d1d1f] no-underline"
-          >
-            Workday
-          </Link>
-          <Link
-            href="/vs/fastapply"
-            className="hover:text-[#1d1d1f] no-underline"
-          >
-            vs FastApply
-          </Link>
-          <Link
-            href="/vs/simplify"
-            className="hover:text-[#1d1d1f] no-underline"
-          >
-            vs Simplify
-          </Link>
-        </nav>
+            {navOpen ? (
+              <X className="w-4 h-4 text-[#1d1d1f]" />
+            ) : (
+              <Menu className="w-4 h-4 text-[#1d1d1f]" />
+            )}
+          </button>
 
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1.5 rounded-full bg-[#1d1d1f] text-white px-4 py-2 text-xs font-semibold hover:bg-indigo-700 transition-colors no-underline"
-        >
-          Start Auto-Applying <ArrowRight className="w-3.5 h-3.5" />
-        </Link>
-      </div>
+          <div
+            id="applypulse-seo-nav"
+            className={`collapse navbar-collapse ${navOpen ? "show" : ""}`}
+          >
+            <ul className="navbar-nav mx-lg-auto mb-3 mb-lg-0 pt-3 pt-lg-0 align-items-lg-center gap-1 gap-xl-2">
+              <li className="nav-item">
+                <Link
+                  href="/free-ats-resume-checker"
+                  onClick={() => setNavOpen(false)}
+                  className="nav-link sakuga-nav-link sakuga-nav-featured d-inline-flex align-items-center gap-1.5 text-nowrap"
+                >
+                  <FileCheck2 className="w-4 h-4 sakuga-nav-icon" />
+                  <span>Free ATS Checker</span>
+                  <SakugaSparkIcon color="#6366f1" />
+                </Link>
+              </li>
+
+              <li className="d-none d-lg-flex align-items-center" aria-hidden="true">
+                <span className="sakuga-nav-divider" />
+              </li>
+
+              <li className="nav-item">
+                <Link
+                  href="/auto-apply/linkedin"
+                  onClick={() => setNavOpen(false)}
+                  className="nav-link sakuga-nav-link d-inline-flex align-items-center gap-1.5 text-nowrap"
+                >
+                  <Globe className="w-3.5 h-3.5 sakuga-nav-icon" />
+                  <span>LinkedIn</span>
+                </Link>
+              </li>
+
+              <li className="nav-item">
+                <Link
+                  href="/auto-apply/naukri"
+                  onClick={() => setNavOpen(false)}
+                  className="nav-link sakuga-nav-link d-inline-flex align-items-center gap-1.5 text-nowrap"
+                >
+                  <Briefcase className="w-3.5 h-3.5 sakuga-nav-icon" />
+                  <span>Naukri</span>
+                </Link>
+              </li>
+
+              <li className="nav-item">
+                <Link
+                  href="/auto-apply/workday"
+                  onClick={() => setNavOpen(false)}
+                  className="nav-link sakuga-nav-link d-inline-flex align-items-center gap-1.5 text-nowrap"
+                >
+                  <Building2 className="w-3.5 h-3.5 sakuga-nav-icon" />
+                  <span>Workday</span>
+                </Link>
+              </li>
+
+              <li className="d-none d-xl-flex align-items-center" aria-hidden="true">
+                <span className="sakuga-nav-divider" />
+              </li>
+
+              <li className="nav-item">
+                <Link
+                  href="/vs/fastapply"
+                  onClick={() => setNavOpen(false)}
+                  className="nav-link sakuga-nav-link d-inline-flex align-items-center gap-1.5 text-nowrap"
+                >
+                  <Zap className="w-3.5 h-3.5 sakuga-nav-icon" />
+                  <span>vs FastApply</span>
+                </Link>
+              </li>
+
+              <li className="nav-item">
+                <Link
+                  href="/vs/simplify"
+                  onClick={() => setNavOpen(false)}
+                  className="nav-link sakuga-nav-link d-inline-flex align-items-center gap-1.5 text-nowrap"
+                >
+                  <Scale className="w-3.5 h-3.5 sakuga-nav-icon" />
+                  <span>vs Simplify</span>
+                </Link>
+              </li>
+            </ul>
+
+            <div className="d-flex align-items-center gap-2 pt-2 pt-lg-0 pb-2 pb-lg-0 ms-lg-2">
+              <SakugaActionButton
+                href="/"
+                variant="dark"
+                onClick={() => setNavOpen(false)}
+              >
+                <span>Start Auto-Applying</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </SakugaActionButton>
+            </div>
+          </div>
+        </div>
+      </nav>
     </header>
   );
 }

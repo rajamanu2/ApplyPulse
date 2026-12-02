@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "framer-motion";
-import { CheckCircle2, X, Zap } from "lucide-react";
+import { AlertCircle, CheckCircle2, X, Zap } from "lucide-react";
 
 export interface SwarmTargetItem {
   company: string;
@@ -17,6 +17,8 @@ export interface AgentSwarmOverlayProps {
   summaryText?: string;
   totalTargetCount?: number;
   completedCount?: number | null;
+  queuedExternalCount?: number;
+  errorMessage?: string | null;
   planBadge?: string;
   onClose?: () => void;
 }
@@ -41,7 +43,7 @@ interface ClickRipple {
 
 const AGENT_ROSTER = [
   { id: "resume", name: "Direct-ATS", color: "#4f46e5", baseTask: "Matching Resume vs Greenhouse, Lever & Ashby ATS..." },
-  { id: "campus", name: "Campus-Drives", color: "#059669", baseTask: "Applying to Matched Campus & Entry Drives..." },
+  { id: "campus", name: "Campus-Drives", color: "#059669", baseTask: "Matching Campus & Entry Drives..." },
   { id: "hrmail", name: "HR-Outreach", color: "#ec4899", baseTask: "Preparing Tailored Resume Cover Letters..." },
   { id: "remote", name: "Remote-120+", color: "#0ea5e9", baseTask: "Scanning RemoteOK, Himalayas & Global Boards..." },
   { id: "upwork", name: "Skill-Matcher", color: "#f59e0b", baseTask: "Ranking Roles by Verified Resume Skills..." },
@@ -131,6 +133,8 @@ export function AgentSwarmOverlay({
   summaryText,
   totalTargetCount,
   completedCount,
+  queuedExternalCount = 0,
+  errorMessage = null,
   planBadge,
   onClose,
 }: AgentSwarmOverlayProps) {
@@ -142,18 +146,21 @@ export function AgentSwarmOverlay({
   const [simProgress, setSimProgress] = useState(0);
 
   const isCompleted = typeof completedCount === "number";
+  const hasError = Boolean(errorMessage && errorMessage.trim());
+  const verifiedCompletedCount = isCompleted ? Math.max(0, completedCount) : 0;
   const effectiveTotal =
     typeof totalTargetCount === "number" && totalTargetCount > 0
       ? totalTargetCount
-      : Math.max(targets.length, 575);
+      : Math.max(targets.length, 1);
 
   const progressPct = isCompleted ? 100 : Math.min(94, Math.max(8, simProgress));
 
   const liveProcessedCount = isCompleted
-    ? completedCount > 0
-      ? completedCount
-      : effectiveTotal
-    : Math.max(appliedCounter, Math.round((progressPct / 100) * effectiveTotal));
+    ? verifiedCompletedCount
+    : Math.min(
+        effectiveTotal,
+        Math.max(appliedCounter, Math.round((progressPct / 100) * effectiveTotal))
+      );
 
   const displayPlanBadge = formatPlanLabel(planBadge);
 
@@ -257,7 +264,7 @@ export function AgentSwarmOverlay({
               x: nextX,
               y: nextY,
               color: ag.color,
-              label: `Applied → ${item.company}`,
+              label: `Matching → ${item.company}`,
             });
           }
 
@@ -267,8 +274,8 @@ export function AgentSwarmOverlay({
             y: nextY,
             clicking: shouldClick,
             status: shouldClick
-              ? `✓ Applied: ${item.company} (${item.role})`
-              : `Auto-filling: ${item.company}...`,
+              ? `Matched: ${item.company} (${item.role})`
+              : `Preparing: ${item.company}...`,
           };
         })
       );
@@ -307,11 +314,25 @@ export function AgentSwarmOverlay({
           >
             <div
               className={`h-9 w-9 rounded-full text-white flex items-center justify-center shrink-0 transition-colors duration-300 ${
-                isCompleted ? "bg-emerald-600" : "bg-indigo-600"
+                isCompleted
+                  ? hasError
+                    ? verifiedCompletedCount > 0
+                      ? "bg-amber-600"
+                      : "bg-rose-600"
+                    : verifiedCompletedCount > 0
+                      ? "bg-emerald-600"
+                      : queuedExternalCount > 0
+                        ? "bg-amber-600"
+                        : "bg-slate-600"
+                  : "bg-indigo-600"
               }`}
             >
               {isCompleted ? (
-                <CheckCircle2 className="w-4.5 h-4.5" />
+                hasError ? (
+                  <AlertCircle className="w-4.5 h-4.5" />
+                ) : (
+                  <CheckCircle2 className="w-4.5 h-4.5" />
+                )
               ) : (
                 <Zap className="w-4 h-4 animate-pulse" />
               )}
@@ -321,8 +342,16 @@ export function AgentSwarmOverlay({
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="truncate">
                     {isCompleted
-                      ? "✓ 100% Complete — All Eligible Jobs Applied!"
-                      : "Auto-Applying All Jobs & HR Contacts..."}
+                      ? hasError
+                        ? verifiedCompletedCount > 0
+                          ? `✓ ${verifiedCompletedCount} Sent · Partial Warning`
+                          : "Auto-Apply Blocked"
+                        : verifiedCompletedCount > 0
+                          ? `✓ ${verifiedCompletedCount} Verified Email(s) Sent`
+                          : queuedExternalCount > 0
+                            ? "External Queue Ready — Action Required"
+                            : "Run Complete — 0 Applications Sent"
+                      : "Matching Jobs & Preparing HR Outreach..."}
                   </span>
                   {displayPlanBadge && (
                     <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-extrabold shrink-0">
@@ -334,12 +363,28 @@ export function AgentSwarmOverlay({
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
                     isCompleted
-                      ? "bg-emerald-100 text-emerald-800"
+                      ? hasError
+                        ? verifiedCompletedCount > 0
+                          ? "bg-amber-100 text-amber-900"
+                          : "bg-rose-100 text-rose-800"
+                        : verifiedCompletedCount > 0
+                          ? "bg-emerald-100 text-emerald-800"
+                          : queuedExternalCount > 0
+                            ? "bg-amber-100 text-amber-900"
+                            : "bg-slate-100 text-slate-800"
                       : "bg-indigo-50 text-indigo-700"
                   }`}
                 >
                   {isCompleted
-                    ? `✓ 100% (${liveProcessedCount} Applied)`
+                    ? hasError
+                      ? verifiedCompletedCount > 0
+                        ? `${verifiedCompletedCount} Sent · Partial Blocked${queuedExternalCount > 0 ? ` · ${queuedExternalCount} External Queued` : ""}`
+                        : `0 Sent · Blocked`
+                      : verifiedCompletedCount > 0
+                        ? `✓ 100% (${verifiedCompletedCount} Sent${queuedExternalCount > 0 ? ` · ${queuedExternalCount} External Queued` : ""})`
+                        : queuedExternalCount > 0
+                          ? `0 Sent · ${queuedExternalCount} External Queued`
+                          : "✓ 100% (0 Sent)"
                     : `${progressPct}% · ${liveProcessedCount}/${effectiveTotal}`}
                 </span>
               </div>
@@ -347,14 +392,24 @@ export function AgentSwarmOverlay({
               {/* Crisp Animated 0% -> 100% Gradient Progress Bar */}
               <div className="w-full h-2 rounded-full bg-[#eef0f5] overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-indigo-600 via-violet-500 to-emerald-500 transition-all duration-300 ease-out"
+                  className={`h-full rounded-full transition-all duration-300 ease-out ${
+                    isCompleted && hasError
+                      ? "bg-gradient-to-r from-rose-500 to-amber-500"
+                      : "bg-gradient-to-r from-indigo-600 via-violet-500 to-emerald-500"
+                  }`}
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
 
-              <div className="text-[11px] text-[#6e6e73] truncate">
-                {summaryText ||
-                  "7 AI Agents sweeping 100% of portal jobs, campus drives & HR contacts across 125+ websites..."}
+              <div
+                className={`text-[11px] truncate ${
+                  isCompleted && hasError ? "text-rose-700 font-semibold" : "text-[#6e6e73]"
+                }`}
+              >
+                {isCompleted && hasError
+                  ? errorMessage
+                  : summaryText ||
+                    "7 AI Agents scanning matched portal jobs, campus drives & HR contacts..."}
               </div>
             </div>
             {onClose && (

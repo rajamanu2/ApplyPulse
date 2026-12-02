@@ -232,8 +232,43 @@ export async function POST(request: Request) {
       categoryFilter
     );
 
+    if (result.resumeMissing && result.hrEmailsSent === 0 && result.queueItemsAdded === 0) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "RESUME_REQUIRED",
+          ...result,
+        },
+        { status: 400 }
+      );
+    }
+
     if (user.role === "student") {
       await saveServerlessStateOverlay(user.id);
+    }
+
+    if (
+      result.hrEmailsSent === 0 &&
+      result.queueItemsAdded === 0 &&
+      result.deliveryError &&
+      !result.quotaReached &&
+      !result.requiresGmailConnect
+    ) {
+      const status =
+        /(?:Gmail REST API error|status|HTTP)\s*\(?(?:401|403)\b|(?:^|:\s+)535(?:[- ]\d|\s+(?:5\.\d\.\d\s+)?(?:auth|login|password|credentials))|\bEAUTH\b|Invalid login|Username and Password not accepted|No email account connected|EMAIL_NOT_CONNECTED|invalid_grant|OAuth.*expired|access token unavailable/i.test(
+          result.deliveryError
+        )
+          ? 400
+          : 502;
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "SEND_FAILED",
+          error: result.deliveryError,
+          ...result,
+        },
+        { status }
+      );
     }
 
     return NextResponse.json({ ok: true, ...result });

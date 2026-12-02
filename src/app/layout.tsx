@@ -5,6 +5,9 @@ import {
   buildSoftwareApplicationJsonLd,
   getSiteUrl,
 } from "@/lib/seo-config";
+import { TrafficTracker } from "@/components/TrafficTracker";
+import { SakugaClickVfx } from "@/components/SakugaClickVfx";
+import { Analytics } from "@vercel/analytics/next";
 
 const siteUrl = getSiteUrl();
 const googleSiteVerification =
@@ -99,6 +102,9 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-screen antialiased">
+        <SakugaClickVfx />
+        <TrafficTracker />
+        <Analytics />
         {children}
       </body>
     </html>

@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     }
 
     const db = getDb();
-    const externalId = `campus-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const externalId = `admin-campus-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const res = db
       .prepare(
         `INSERT INTO jobs (external_id, source, title, company, location, remote, salary, description, tags_json, apply_url, hr_email)

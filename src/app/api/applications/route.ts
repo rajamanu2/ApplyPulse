@@ -1,6 +1,13 @@
+import fs from "node:fs";
+import path from "node:path";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb } from "@/lib/db";
+import {
+  getDb,
+  RESUMES_DIR,
+  SUBMITTED_STATUSES_SET,
+  VERIFIED_SUBMITTED_SQL,
+} from "@/lib/db";
 import {
   getStudentProfileById,
   safeJsonArray,
@@ -12,7 +19,45 @@ import {
 } from "@/lib/cover-letter-engine";
 import { inferJobCategory } from "@/lib/rn-centers";
 import { cleanupFalsePositiveGmailData } from "@/lib/imap-reply-sync";
+import { publishRealtimeEvent } from "@/lib/realtime-bus";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
+import { checkQuotaForStudent } from "@/lib/subscriptions";
+
+function hasUploadedResumeForUser(db: ReturnType<typeof getDb>, userId: number): boolean {
+  const row = db
+    .prepare(
+      `SELECT resume_filename, resume_path, resume_text, LENGTH(resume_blob) as blob_len
+       FROM student_profiles WHERE user_id = ? LIMIT 1`
+    )
+    .get(userId) as
+    | {
+        resume_filename?: string;
+        resume_path?: string;
+        resume_text?: string;
+        blob_len?: number | null;
+      }
+    | undefined;
+  if (!row) return false;
+  const resumePath = String(row.resume_path || "").trim();
+  if (resumePath) {
+    const candidates = path.isAbsolute(resumePath)
+      ? [resumePath, path.join(RESUMES_DIR, path.basename(resumePath))]
+      : [path.join(RESUMES_DIR, resumePath), path.join(process.cwd(), resumePath)];
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).size > 0) {
+          return true;
+        }
+      } catch {
+        // ignore fs error
+      }
+    }
+  }
+  if (Number(row.blob_len || 0) > 0) return true;
+  const filename = String(row.resume_filename || "").trim();
+  const text = String(row.resume_text || "").trim();
+  return filename !== "" && text.length >= 50;
+}
 
 declare global {
   // eslint-disable-next-line no-var
@@ -79,10 +124,11 @@ export async function GET() {
           .prepare(
             `SELECT
                COUNT(*) as total,
-               COALESCE(SUM(CASE WHEN status != 'queued' THEN 1 ELSE 0 END), 0) as submitted,
-               COALESCE(SUM(CASE WHEN hr_replied = 1 OR status IN ('replied', 'interview', 'offer', 'placed') THEN 1 ELSE 0 END), 0) as replied,
-               COALESCE(SUM(CASE WHEN status IN ('interview', 'offer', 'placed') OR interview_round != '' THEN 1 ELSE 0 END), 0) as interviews,
-               COALESCE(SUM(CASE WHEN status IN ('offer', 'placed') THEN 1 ELSE 0 END), 0) as offers,
+               COALESCE(SUM(CASE WHEN ${VERIFIED_SUBMITTED_SQL} THEN 1 ELSE 0 END), 0) as submitted,
+               COALESCE(SUM(CASE WHEN status = 'external_opened' THEN 1 ELSE 0 END), 0) as external_opened,
+               COALESCE(SUM(CASE WHEN (hr_replied = 1 OR status IN ('replied', 'interview', 'offer', 'placed')) AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as replied,
+               COALESCE(SUM(CASE WHEN (status IN ('interview', 'offer', 'placed') OR interview_round != '') AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as interviews,
+               COALESCE(SUM(CASE WHEN status IN ('offer', 'placed') AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as offers,
                COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0) as queued
              FROM applications`
           )
@@ -91,10 +137,11 @@ export async function GET() {
           .prepare(
             `SELECT
                COUNT(*) as total,
-               COALESCE(SUM(CASE WHEN status != 'queued' THEN 1 ELSE 0 END), 0) as submitted,
-               COALESCE(SUM(CASE WHEN hr_replied = 1 OR status IN ('replied', 'interview', 'offer', 'placed') THEN 1 ELSE 0 END), 0) as replied,
-               COALESCE(SUM(CASE WHEN status IN ('interview', 'offer', 'placed') OR interview_round != '' THEN 1 ELSE 0 END), 0) as interviews,
-               COALESCE(SUM(CASE WHEN status IN ('offer', 'placed') THEN 1 ELSE 0 END), 0) as offers,
+               COALESCE(SUM(CASE WHEN ${VERIFIED_SUBMITTED_SQL} THEN 1 ELSE 0 END), 0) as submitted,
+               COALESCE(SUM(CASE WHEN status = 'external_opened' THEN 1 ELSE 0 END), 0) as external_opened,
+               COALESCE(SUM(CASE WHEN (hr_replied = 1 OR status IN ('replied', 'interview', 'offer', 'placed')) AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as replied,
+               COALESCE(SUM(CASE WHEN (status IN ('interview', 'offer', 'placed') OR interview_round != '') AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as interviews,
+               COALESCE(SUM(CASE WHEN status IN ('offer', 'placed') AND verified_submission = 1 THEN 1 ELSE 0 END), 0) as offers,
                COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0) as queued
              FROM applications
              WHERE student_id = ?`
@@ -105,6 +152,7 @@ export async function GET() {
   const counts = {
     total: Number(countRow?.total || 0),
     submitted: Number(countRow?.submitted || 0),
+    externalOpened: Number(countRow?.external_opened || 0),
     replied: Number(countRow?.replied || 0),
     interviews: Number(countRow?.interviews || 0),
     offers: Number(countRow?.offers || 0),
@@ -129,6 +177,10 @@ export async function GET() {
     cover_letter: String(r.cover_letter || ""),
     email_subject: String(r.email_subject || ""),
     status: String(r.status),
+    verified_submission: Boolean(r.verified_submission),
+    email_message_id: String(r.email_message_id || ""),
+    external_confirmed_at: String(r.external_confirmed_at || ""),
+    opened_at: String(r.opened_at || ""),
     apply_url: String(r.apply_url || ""),
     recipient_email: String(r.recipient_email || ""),
     delivery_note: String(r.delivery_note || ""),
@@ -157,7 +209,11 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as { jobId?: number; status?: string };
+    const body = (await request.json()) as {
+      jobId?: number;
+      status?: string;
+      confirmExternalSubmission?: boolean;
+    };
     if (!body.jobId) {
       return NextResponse.json({ error: "jobId is required" }, { status: 400 });
     }
@@ -217,56 +273,208 @@ export async function POST(request: Request) {
     const coverLetter = generated.body;
     const alignedSkills =
       generated.relevantTech.length > 0 ? generated.relevantTech : match.matchedSkills;
-    const status = body.status || "applied";
-    const category = inferJobCategory(job.title, job.company);
-    const deliveryNote =
-      channel === "campus_drive"
-        ? profile.resume_filename
+    const allowedPostStatuses = new Set(["queued", "external_opened", "applied"]);
+    if (
+      body.status !== undefined &&
+      (typeof body.status !== "string" || body.status.trim() === "")
+    ) {
+      return NextResponse.json(
+        { error: "Invalid application status: status cannot be empty" },
+        { status: 400 }
+      );
+    }
+    const status =
+      typeof body.status === "string"
+        ? body.status.trim()
+        : channel === "campus_drive"
+          ? "applied"
+          : "external_opened";
+    if (!allowedPostStatuses.has(status)) {
+      return NextResponse.json(
+        { error: "Invalid initial application status" },
+        { status: 400 }
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    let verifiedSubmission = 0;
+    let openedAt = "";
+    let externalConfirmedAt = "";
+    let deliveryNote = "";
+
+    if (channel === "campus_drive") {
+      if (status === "applied") {
+        if (!hasUploadedResumeForUser(db, user.id)) {
+          return NextResponse.json(
+            {
+              error:
+                "Please upload your resume (PDF/DOCX) before applying to Campus Drives.",
+              code: "RESUME_REQUIRED",
+            },
+            { status: 400 }
+          );
+        }
+        verifiedSubmission = 1;
+        externalConfirmedAt = nowIso;
+        deliveryNote = profile.resume_filename
           ? `Applied directly to Campus Drive with resume (${profile.resume_filename})`
-          : "Applied directly to Campus Drive"
-        : "Tracked via 1-click assisted apply (Resume + LinkedIn tailored cover letter)";
+          : "Applied directly to Campus Drive with uploaded resume";
+      } else if (status === "external_opened") {
+        openedAt = nowIso;
+        deliveryNote = "Opened external application link (awaiting submission confirmation)";
+      } else {
+        deliveryNote = "Saved to 1-Click Queue";
+      }
+    } else {
+      if (status === "applied") {
+        if (body.confirmExternalSubmission !== true) {
+          return NextResponse.json(
+            {
+              error:
+                "External applications require opening the job link and confirming submission (confirmExternalSubmission: true).",
+              code: "CONFIRMATION_REQUIRED",
+            },
+            { status: 400 }
+          );
+        }
+        verifiedSubmission = 1;
+        openedAt = nowIso;
+        externalConfirmedAt = nowIso;
+        deliveryNote = `User confirmed external website submission (${nowIso})`;
+      } else if (status === "external_opened") {
+        openedAt = nowIso;
+        deliveryNote = "Opened external application link (awaiting submission confirmation)";
+      } else {
+        deliveryNote = "Saved to 1-Click Queue";
+      }
+    }
+
+    const category = inferJobCategory(job.title, job.company);
 
     const existing = db
-      .prepare("SELECT id FROM applications WHERE student_id = ? AND job_id = ?")
-      .get(user.id, job.id);
+      .prepare(
+        "SELECT id, status, verified_submission, opened_at FROM applications WHERE student_id = ? AND job_id = ?"
+      )
+      .get(user.id, job.id) as
+      | { id: number; status?: string; verified_submission?: number; opened_at?: string }
+      | undefined;
 
     if (existing) {
+      const existingIsVerified =
+        Number(existing.verified_submission) === 1 &&
+        SUBMITTED_STATUSES_SET.has(String(existing.status || ""));
+      if (existingIsVerified) {
+        return NextResponse.json({
+          ok: true,
+          id: Number(existing.id),
+          status: String(existing.status),
+          verified_submission: true,
+          alreadySubmitted: true,
+          cover_letter: coverLetter,
+          email_subject: subject,
+          matched_skills: alignedSkills,
+        });
+      }
+
+      if (verifiedSubmission === 1) {
+        const quota = checkQuotaForStudent(user.id, "job", 1);
+        if (!quota.isUnlimited && (quota.quotaReached || Number(quota.allowedCount || 0) <= 0)) {
+          return NextResponse.json(
+            {
+              error:
+                quota.upgradeMessage ||
+                "Job application limit reached for your current plan. Please upgrade to continue.",
+              quotaReached: true,
+              suggestedUpgrade: quota.suggestedUpgrade ? String(quota.suggestedUpgrade) : "starter_899",
+              planId: quota.planId,
+            },
+            { status: 402 }
+          );
+        }
+      }
+
+      const nextOpenedAt =
+        status === "queued"
+          ? ""
+          : String(existing.opened_at || "") || openedAt;
+
       db.prepare(
         `UPDATE applications
          SET status = ?,
+             verified_submission = ?,
+             opened_at = ?,
+             external_confirmed_at = ?,
              cover_letter = ?,
              email_subject = ?,
              matched_skills_json = ?,
              delivery_note = ?,
              job_category = ?,
-             applied_at = datetime('now'),
+             applied_at = CASE WHEN ? = 1 THEN datetime('now') ELSE applied_at END,
              updated_at = datetime('now')
          WHERE id = ?`
       ).run(
         status,
+        verifiedSubmission,
+        nextOpenedAt,
+        externalConfirmedAt,
         coverLetter,
         subject,
         JSON.stringify(alignedSkills),
         deliveryNote,
         category,
+        verifiedSubmission,
         Number(existing.id)
       );
       await saveServerlessStateOverlay(user.id);
+      try {
+        publishRealtimeEvent({
+          type: "application_updated",
+          userId: user.id,
+          data: {
+            applicationId: Number(existing.id),
+            jobId: job.id,
+            status,
+            verified_submission: Boolean(verifiedSubmission),
+          },
+        });
+      } catch {
+        // non-fatal SSE publish
+      }
       return NextResponse.json({
         ok: true,
         id: Number(existing.id),
         status,
+        verified_submission: Boolean(verifiedSubmission),
+        opened_at: nextOpenedAt,
+        external_confirmed_at: externalConfirmedAt,
         cover_letter: coverLetter,
         email_subject: subject,
         matched_skills: alignedSkills,
       });
     }
 
+    if (verifiedSubmission === 1) {
+      const quota = checkQuotaForStudent(user.id, "job", 1);
+      if (!quota.isUnlimited && (quota.quotaReached || Number(quota.allowedCount || 0) <= 0)) {
+        return NextResponse.json(
+          {
+            error:
+              quota.upgradeMessage ||
+              "Job application limit reached for your current plan. Please upgrade to continue.",
+            quotaReached: true,
+            suggestedUpgrade: quota.suggestedUpgrade ? String(quota.suggestedUpgrade) : "starter_899",
+            planId: quota.planId,
+          },
+          { status: 402 }
+        );
+      }
+    }
+
     const res = db
       .prepare(
         `INSERT INTO applications
-          (student_id, job_id, hr_contact_id, company, role_title, channel, match_score, matched_skills_json, cover_letter, email_subject, status, apply_url, recipient_email, delivery_note, job_category)
-         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (student_id, job_id, hr_contact_id, company, role_title, channel, match_score, matched_skills_json, cover_letter, email_subject, status, verified_submission, external_confirmed_at, opened_at, apply_url, recipient_email, delivery_note, job_category)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         user.id,
@@ -279,6 +487,9 @@ export async function POST(request: Request) {
         coverLetter,
         subject,
         status,
+        verifiedSubmission,
+        externalConfirmedAt,
+        openedAt,
         job.apply_url,
         job.hr_email,
         deliveryNote,
@@ -286,10 +497,27 @@ export async function POST(request: Request) {
       );
 
     await saveServerlessStateOverlay(user.id);
+    try {
+      publishRealtimeEvent({
+        type: "application_created",
+        userId: user.id,
+        data: {
+          applicationId: Number(res.lastInsertRowid),
+          jobId: job.id,
+          status,
+          verified_submission: Boolean(verifiedSubmission),
+        },
+      });
+    } catch {
+      // non-fatal SSE publish
+    }
     return NextResponse.json({
       ok: true,
       id: Number(res.lastInsertRowid),
       status,
+      verified_submission: Boolean(verifiedSubmission),
+      opened_at: openedAt,
+      external_confirmed_at: externalConfirmedAt,
       cover_letter: coverLetter,
       email_subject: subject,
       matched_skills: alignedSkills,
@@ -312,6 +540,7 @@ export async function PATCH(request: Request) {
     const body = (await request.json()) as {
       id?: number;
       status?: string;
+      confirmExternalSubmission?: boolean;
       hr_replied?: boolean;
       reply_summary?: string;
       interview_round?: string;
@@ -323,6 +552,7 @@ export async function PATCH(request: Request) {
 
     const allowed = new Set([
       "queued",
+      "external_opened",
       "applied",
       "replied",
       "interview",
@@ -330,14 +560,20 @@ export async function PATCH(request: Request) {
       "placed",
       "rejected",
       "skipped",
+      "failed",
     ]);
 
     if (!body.id) {
       return NextResponse.json({ error: "Application id is required" }, { status: 400 });
     }
-    if (body.status && !allowed.has(body.status)) {
+    if (
+      body.status !== undefined &&
+      (typeof body.status !== "string" || !allowed.has(body.status.trim()))
+    ) {
       return NextResponse.json({ error: "Invalid application status" }, { status: 400 });
     }
+    const requestedStatus =
+      typeof body.status === "string" ? body.status.trim() : undefined;
 
     const db = getDb();
 
@@ -359,7 +595,110 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "Application not found" }, { status: 404 });
     }
 
-    const nextStatus = body.status ?? String(existing.status);
+    const existingVerified = Number(existing.verified_submission || 0);
+    const existingStatus = String(existing.status || "");
+
+    if (
+      requestedStatus &&
+      SUBMITTED_STATUSES_SET.has(requestedStatus) &&
+      existingVerified !== 1 &&
+      body.confirmExternalSubmission !== true
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "External submission confirmation (confirmExternalSubmission: true) is required before marking as submitted.",
+          code: "CONFIRMATION_REQUIRED",
+        },
+        { status: 400 }
+      );
+    }
+
+    const DOWNGRADE_STATUSES = new Set(["queued", "failed", "skipped", "external_opened"]);
+    if (
+      requestedStatus &&
+      DOWNGRADE_STATUSES.has(requestedStatus) &&
+      existingVerified === 1 &&
+      SUBMITTED_STATUSES_SET.has(existingStatus)
+    ) {
+      return NextResponse.json(
+        {
+          error: `Cannot downgrade an already verified submitted application to ${requestedStatus}`,
+          code: "ALREADY_SUBMITTED",
+        },
+        { status: 409 }
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextStatus = requestedStatus ?? existingStatus;
+    const willBeVerifiedSubmitted =
+      (existingVerified === 1 && SUBMITTED_STATUSES_SET.has(nextStatus)) ||
+      (SUBMITTED_STATUSES_SET.has(nextStatus) && body.confirmExternalSubmission === true);
+    if (body.hr_replied === true && !willBeVerifiedSubmitted) {
+      return NextResponse.json(
+        {
+          error:
+            "Cannot log HR reply on an unverified application before submission is confirmed.",
+          code: "CONFIRMATION_REQUIRED",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (
+      existingVerified !== 1 &&
+      SUBMITTED_STATUSES_SET.has(nextStatus) &&
+      body.confirmExternalSubmission === true
+    ) {
+      const quotaChannel = existing.hr_contact_id ? "hr" : "job";
+      const quota = checkQuotaForStudent(Number(existing.student_id), quotaChannel, 1);
+      if (!quota.isUnlimited && (quota.quotaReached || Number(quota.allowedCount || 0) <= 0)) {
+        return NextResponse.json(
+          {
+            error:
+              quota.upgradeMessage ||
+              "Application limit reached for your current plan. Please upgrade to continue.",
+            quotaReached: true,
+            suggestedUpgrade: quota.suggestedUpgrade ? String(quota.suggestedUpgrade) : "starter_899",
+            planId: quota.planId,
+          },
+          { status: 402 }
+        );
+      }
+    }
+
+    let nextVerified = existingVerified;
+    let nextOpenedAt = String(existing.opened_at || "");
+    let nextExternalConfirmedAt = String(existing.external_confirmed_at || "");
+    let nextDeliveryNote = String(existing.delivery_note || "");
+    let stampAppliedAt = false;
+
+    if (nextStatus === "queued") {
+      nextVerified = 0;
+      nextOpenedAt = "";
+      nextExternalConfirmedAt = "";
+      nextDeliveryNote = "Saved to 1-Click Queue";
+    } else if (nextStatus === "external_opened") {
+      nextVerified = 0;
+      nextOpenedAt = nextOpenedAt || nowIso;
+      nextExternalConfirmedAt = "";
+      nextDeliveryNote = "Opened external application link (awaiting submission confirmation)";
+    } else if (nextStatus === "failed" || nextStatus === "skipped") {
+      nextVerified = 0;
+      nextExternalConfirmedAt = "";
+    } else if (
+      SUBMITTED_STATUSES_SET.has(nextStatus) &&
+      body.confirmExternalSubmission === true &&
+      existingVerified !== 1
+    ) {
+      nextVerified = 1;
+      nextOpenedAt = nextOpenedAt || nowIso;
+      nextExternalConfirmedAt = nextExternalConfirmedAt || nowIso;
+      nextDeliveryNote = `User confirmed external website submission (${nowIso})`;
+      stampAppliedAt = true;
+    }
+
     const nextReplied =
       typeof body.hr_replied === "boolean"
         ? body.hr_replied
@@ -371,17 +710,22 @@ export async function PATCH(request: Request) {
 
     const nextReplyAt =
       nextReplied === 1 && !existing.reply_received_at
-        ? new Date().toISOString()
+        ? nowIso
         : String(existing.reply_received_at || "");
 
     const nextPlacedAt =
       (nextStatus === "placed" || nextStatus === "offer") && !existing.placed_at
-        ? new Date().toISOString()
+        ? nowIso
         : String(existing.placed_at || "");
 
     db.prepare(
       `UPDATE applications
        SET status = ?,
+           verified_submission = ?,
+           opened_at = ?,
+           external_confirmed_at = ?,
+           delivery_note = ?,
+           applied_at = CASE WHEN ? = 1 THEN datetime('now') ELSE applied_at END,
            hr_replied = ?,
            reply_summary = COALESCE(?, reply_summary),
            reply_received_at = ?,
@@ -395,6 +739,11 @@ export async function PATCH(request: Request) {
        WHERE id = ?`
     ).run(
       nextStatus,
+      nextVerified,
+      nextOpenedAt,
+      nextExternalConfirmedAt,
+      nextDeliveryNote,
+      stampAppliedAt ? 1 : 0,
       nextReplied,
       body.reply_summary ?? null,
       nextReplyAt,
@@ -458,7 +807,27 @@ export async function PATCH(request: Request) {
       await saveServerlessStateOverlay(user.id);
     }
 
-    return NextResponse.json({ ok: true });
+    try {
+      publishRealtimeEvent({
+        type: "application_updated",
+        userId: Number(existing.student_id),
+        data: {
+          applicationId: body.id,
+          status: nextStatus,
+          verified_submission: Boolean(nextVerified),
+        },
+      });
+    } catch {
+      // non-fatal SSE publish
+    }
+
+    return NextResponse.json({
+      ok: true,
+      status: nextStatus,
+      verified_submission: Boolean(nextVerified),
+      opened_at: nextOpenedAt,
+      external_confirmed_at: nextExternalConfirmedAt,
+    });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to update application" },

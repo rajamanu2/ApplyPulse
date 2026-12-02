@@ -2,11 +2,13 @@ import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { NextResponse } from "next/server";
 import { getCurrentUser, setSessionCookie } from "@/lib/auth";
-import { getDb } from "@/lib/db";
+import { getDb, VERIFIED_SUBMITTED_SQL } from "@/lib/db";
 import { isCorruptedFieldValue, isCorruptedResumeText } from "@/lib/resume-parser";
 import { classifyJobEmail } from "@/lib/imap-reply-sync";
 import {
   AUTH_SIGNING_SECRET,
+  queryVerifiedSyncAppState,
+  restoreVerifiedSyncAppState,
   saveServerlessStateOverlay,
   type CompactAppDelta,
   type CompactInboxDelta,
@@ -26,8 +28,10 @@ interface ClientVaultPayload {
   profileDelta?: CompactProfileDelta | null;
   subscriptionDelta?: CompactSubscriptionDelta | null;
   interviewProgress?: CompactInterviewProgressDelta[];
+  verifiedSubmissionsV23?: boolean;
   appliedJobIds?: number[];
   appliedHrIds?: number[];
+  externalOpenedJobIds?: number[];
   recentApps?: CompactAppDelta[];
   recentInbox?: CompactInboxDelta[];
 }
@@ -109,29 +113,12 @@ export async function GET() {
       )
       .all(user.id) as Array<Record<string, unknown>>;
 
-    const appliedJobRows = db
-      .prepare(
-        "SELECT DISTINCT job_id FROM applications WHERE student_id = ? AND job_id IS NOT NULL LIMIT 400"
-      )
-      .all(user.id) as Array<{ job_id: number }>;
-
-    const appliedHrRows = db
-      .prepare(
-        "SELECT DISTINCT hr_contact_id FROM applications WHERE student_id = ? AND hr_contact_id IS NOT NULL LIMIT 200"
-      )
-      .all(user.id) as Array<{ hr_contact_id: number }>;
-
-    const recentAppRows = db
-      .prepare(
-        `SELECT job_id, hr_contact_id, company, role_title, channel, match_score, status,
-                hr_replied, reply_summary, interview_round, interview_date, interview_mode,
-                meeting_link, applied_at
-         FROM applications
-         WHERE student_id = ?
-         ORDER BY hr_replied DESC, updated_at DESC, id DESC
-         LIMIT 80`
-      )
-      .all(user.id) as Array<Record<string, unknown>>;
+    const {
+      appliedJobIds,
+      appliedHrIds,
+      externalOpenedJobIds,
+      recentApps: recentAppRows,
+    } = queryVerifiedSyncAppState(db, user.id, 80);
 
     const recentInboxRows = db
       .prepare(
@@ -228,12 +215,10 @@ export async function GET() {
         badge_earned: String(iv.badge_earned || ""),
         last_completed_at: String(iv.last_completed_at || ""),
       })),
-      appliedJobIds: appliedJobRows
-        .map((r) => Number(r.job_id))
-        .filter((id) => Number.isFinite(id) && id > 0),
-      appliedHrIds: appliedHrRows
-        .map((r) => Number(r.hr_contact_id))
-        .filter((id) => Number.isFinite(id) && id > 0),
+      verifiedSubmissionsV23: true,
+      appliedJobIds,
+      appliedHrIds,
+      externalOpenedJobIds,
       recentApps: recentAppRows.map((a) => ({
         job_id: a.job_id !== null && a.job_id !== undefined ? Number(a.job_id) : null,
         hr_contact_id:
@@ -245,6 +230,11 @@ export async function GET() {
         channel: String(a.channel || "portal"),
         match_score: Number(a.match_score || 80),
         status: String(a.status || "applied"),
+        verified_submission: Number(a.verified_submission || 0),
+        email_message_id: String(a.email_message_id || ""),
+        external_confirmed_at: String(a.external_confirmed_at || ""),
+        opened_at: String(a.opened_at || ""),
+        delivery_note: String(a.delivery_note || "").slice(0, 200),
         hr_replied: Number(a.hr_replied || 0),
         reply_summary: String(a.reply_summary || "").slice(0, 300),
         interview_round: String(a.interview_round || ""),
@@ -277,6 +267,7 @@ export async function GET() {
       email: user.email.toLowerCase(),
       ver,
       vaultToken,
+      verifiedSubmissionsV23: true,
       hasResume: Boolean(resumeFilename || fullResume.length > 40),
       resumeFilename,
       resumeLength: fullResume.length,
@@ -527,21 +518,6 @@ export async function POST(request: Request) {
         }
       }
 
-      // 5. Restore applied job IDs
-      if (Array.isArray(payload.appliedJobIds) && payload.appliedJobIds.length > 0) {
-        const insAppJob = db.prepare(
-          `INSERT OR IGNORE INTO applications
-            (student_id, job_id, company, role_title, channel, match_score, status, apply_url, recipient_email, delivery_note, applied_at, updated_at)
-           SELECT ?, j.id, j.company, j.title, j.source, 84, 'applied', j.apply_url, j.hr_email,
-                  'Auto-applied via 1-Click Autopilot', datetime('now'), datetime('now')
-           FROM jobs j WHERE j.id = ?`
-        );
-        for (const jid of payload.appliedJobIds) {
-          if (jid > 0) insAppJob.run(user.id, jid);
-        }
-      }
-
-      // 6. Restore applied HR contact IDs
       const primaryRole = (() => {
         try {
           const arr = JSON.parse(p?.target_roles_json || "[]");
@@ -551,151 +527,63 @@ export async function POST(request: Request) {
         }
       })();
 
-      if (Array.isArray(payload.appliedHrIds) && payload.appliedHrIds.length > 0) {
-        const insAppHr = db.prepare(
-          `INSERT OR IGNORE INTO applications
-            (student_id, hr_contact_id, company, role_title, channel, match_score, status, apply_url, recipient_email, delivery_note, applied_at, updated_at)
-           SELECT ?, h.id, h.company, ?, 'hr_email', 86, 'applied', h.careers_url, h.primary_email,
-                  'Auto-applied via 1-Click Autopilot with tailored cover letter & resume profile', datetime('now'), datetime('now')
-           FROM hr_contacts h WHERE h.id = ?`
-        );
-        for (const hrid of payload.appliedHrIds) {
-          if (hrid > 0) insAppHr.run(user.id, primaryRole, hrid);
-        }
-      }
+      // 5, 6, 7, 8. ONLY restore application statuses & inbox if payload has verifiedSubmissionsV23 flag
+      // (Legacy apc_vault_v1_* payloads still restore profile/resume_text/subscription/interview progress above!)
+      if (payload.verifiedSubmissionsV23 === true) {
+        restoreVerifiedSyncAppState(db, user.id, primaryRole, {
+          appliedJobIds: payload.appliedJobIds,
+          appliedHrIds: payload.appliedHrIds,
+          externalOpenedJobIds: payload.externalOpenedJobIds,
+          recentApps: payload.recentApps,
+        });
 
-      // 7. Restore recent applications
-      if (Array.isArray(payload.recentApps)) {
-        const findByJob = db.prepare(
-          "SELECT id FROM applications WHERE student_id = ? AND job_id = ? LIMIT 1"
-        );
-        const findByHr = db.prepare(
-          "SELECT id FROM applications WHERE student_id = ? AND hr_contact_id = ? LIMIT 1"
-        );
-        const findByComp = db.prepare(
-          "SELECT id FROM applications WHERE student_id = ? AND lower(company) = lower(?) AND lower(role_title) = lower(?) LIMIT 1"
-        );
-        const updateApp = db.prepare(
-          `UPDATE applications
-           SET status = ?,
-               hr_replied = MAX(hr_replied, ?),
-               reply_summary = CASE WHEN ? != '' THEN ? ELSE reply_summary END,
-               interview_round = CASE WHEN ? != '' THEN ? ELSE interview_round END,
-               interview_date = CASE WHEN ? != '' THEN ? ELSE interview_date END,
-               interview_mode = CASE WHEN ? != '' THEN ? ELSE interview_mode END,
-               meeting_link = CASE WHEN ? != '' THEN ? ELSE meeting_link END,
-               updated_at = datetime('now')
-           WHERE id = ?`
-        );
-        const insertApp = db.prepare(
-          `INSERT INTO applications
-            (student_id, job_id, hr_contact_id, company, role_title, channel, match_score, status, hr_replied, reply_summary, interview_round, interview_date, interview_mode, meeting_link, applied_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
-        );
-
-        for (const a of payload.recentApps) {
-          if (a.channel === "gmail_sync") {
+        // 8. Restore recent inbox messages
+        if (Array.isArray(payload.recentInbox)) {
+          const findCompanyApp = db.prepare(
+            `SELECT id FROM applications WHERE student_id = ? AND lower(company) LIKE ? AND ${VERIFIED_SUBMITTED_SQL} ORDER BY hr_replied DESC, id DESC LIMIT 1`
+          );
+          const upsertMsg = db.prepare(
+            `INSERT INTO gmail_messages
+              (student_id, application_id, message_id, from_name, from_email, subject, snippet, body_text, category, company, role_title, meeting_link, detected_date, source_type, is_unread, received_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gmail_imap', ?, ?)
+             ON CONFLICT(student_id, message_id) DO UPDATE SET
+               application_id = COALESCE(excluded.application_id, gmail_messages.application_id),
+               category = excluded.category,
+               meeting_link = CASE WHEN excluded.meeting_link != '' THEN excluded.meeting_link ELSE gmail_messages.meeting_link END,
+               detected_date = CASE WHEN excluded.detected_date != '' THEN excluded.detected_date ELSE gmail_messages.detected_date END`
+          );
+          for (const m of payload.recentInbox) {
+            if (!m.message_id) continue;
             const check = classifyJobEmail(
-              a.role_title || "",
-              a.reply_summary || "",
-              "",
-              a.company || ""
+              m.subject || "",
+              m.snippet || "",
+              m.from_email || "",
+              m.from_name || ""
             );
-            const isQueuedOrUnreplied =
-              a.status === "queued" ||
-              (!a.hr_replied && !["offer", "placed", "interview"].includes(a.status));
-            if (isQueuedOrUnreplied || check.excluded || !check.isJobRelated) {
-              continue;
-            }
-          }
-          const existing =
-            (a.job_id ? findByJob.get(user.id, a.job_id) : undefined) ||
-            (a.hr_contact_id ? findByHr.get(user.id, a.hr_contact_id) : undefined) ||
-            findByComp.get(user.id, a.company, a.role_title);
-          if (existing && (existing as { id?: number }).id) {
-            updateApp.run(
-              a.status,
-              a.hr_replied,
-              a.reply_summary,
-              a.reply_summary,
-              a.interview_round,
-              a.interview_round,
-              a.interview_date,
-              a.interview_date,
-              a.interview_mode,
-              a.interview_mode,
-              a.meeting_link,
-              a.meeting_link,
-              Number((existing as { id: number }).id)
-            );
-          } else if (a.company) {
-            insertApp.run(
+            if (check.excluded || !check.isJobRelated) continue;
+            const matchedApp = m.company
+              ? (findCompanyApp.get(user.id, `%${m.company.toLowerCase().slice(0, 18)}%`) as
+                  | { id: number }
+                  | undefined)
+              : undefined;
+            upsertMsg.run(
               user.id,
-              a.job_id,
-              a.hr_contact_id,
-              a.company,
-              a.role_title || "Software Engineer",
-              a.channel || "portal",
-              a.match_score || 84,
-              a.status || "applied",
-              a.hr_replied || 0,
-              a.reply_summary || "",
-              a.interview_round || "",
-              a.interview_date || "",
-              a.interview_mode || "",
-              a.meeting_link || "",
-              a.applied_at || new Date().toISOString()
+              matchedApp?.id ?? null,
+              m.message_id,
+              m.from_name,
+              m.from_email,
+              m.subject,
+              m.snippet,
+              m.snippet,
+              m.category || "hr_reply",
+              m.company,
+              m.role_title,
+              m.meeting_link || "",
+              m.detected_date || "",
+              m.is_unread ?? 1,
+              m.received_at || new Date().toISOString()
             );
           }
-        }
-      }
-
-      // 8. Restore recent inbox messages
-      if (Array.isArray(payload.recentInbox)) {
-        const findCompanyApp = db.prepare(
-          "SELECT id FROM applications WHERE student_id = ? AND lower(company) LIKE ? ORDER BY hr_replied DESC, id DESC LIMIT 1"
-        );
-        const upsertMsg = db.prepare(
-          `INSERT INTO gmail_messages
-            (student_id, application_id, message_id, from_name, from_email, subject, snippet, body_text, category, company, role_title, meeting_link, detected_date, source_type, is_unread, received_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gmail_imap', ?, ?)
-           ON CONFLICT(student_id, message_id) DO UPDATE SET
-             application_id = COALESCE(excluded.application_id, gmail_messages.application_id),
-             category = excluded.category,
-             meeting_link = CASE WHEN excluded.meeting_link != '' THEN excluded.meeting_link ELSE gmail_messages.meeting_link END,
-             detected_date = CASE WHEN excluded.detected_date != '' THEN excluded.detected_date ELSE gmail_messages.detected_date END`
-        );
-        for (const m of payload.recentInbox) {
-          if (!m.message_id) continue;
-          const check = classifyJobEmail(
-            m.subject || "",
-            m.snippet || "",
-            m.from_email || "",
-            m.from_name || ""
-          );
-          if (check.excluded || !check.isJobRelated) continue;
-          const matchedApp = m.company
-            ? (findCompanyApp.get(user.id, `%${m.company.toLowerCase().slice(0, 18)}%`) as
-                | { id: number }
-                | undefined)
-            : undefined;
-          upsertMsg.run(
-            user.id,
-            matchedApp?.id ?? null,
-            m.message_id,
-            m.from_name,
-            m.from_email,
-            m.subject,
-            m.snippet,
-            m.snippet,
-            m.category || "hr_reply",
-            m.company,
-            m.role_title,
-            m.meeting_link || "",
-            m.detected_date || "",
-            m.is_unread ?? 1,
-            m.received_at || new Date().toISOString()
-          );
         }
       }
 

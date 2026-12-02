@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { getCurrentUser } from "@/lib/auth";
 import { decryptSecret } from "@/lib/crypto";
-import { getDb } from "@/lib/db";
+import { getDb, SUBMITTED_STATUSES_SET, VERIFIED_SUBMITTED_SQL } from "@/lib/db";
 import {
   AiReplyTone,
   buildInterviewIcs,
@@ -18,8 +18,13 @@ import {
   simulateRealtimeHrReply,
 } from "@/lib/imap-reply-sync";
 import { getStudentProfileById } from "@/lib/job-engine";
-import { inferJobCategory } from "@/lib/rn-centers";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
+import {
+  sanitizeDisplayName,
+  sanitizeHeaderText,
+  sanitizeSingleEmail,
+} from "@/lib/email-service";
+import { sendEmailViaGmailRestApi } from "@/lib/google-oauth";
 
 export const dynamic = "force-dynamic";
 
@@ -307,26 +312,34 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, draft });
     }
 
-    // 3. Send Reply via Student SMTP (or Log Cleanly if SMTP Not Connected)
+    // 3. Send Reply via Student SMTP or Google OAuth (or Log Cleanly if Not Connected)
     if (body.action === "send_reply") {
       const msgRow = lookupInboxMessageForStudent(user.id, body.messageId ?? body.id);
       const profileRow = db
         .prepare(
-          `SELECT u.full_name, u.email, p.smtp_host, p.smtp_port, p.smtp_user, p.smtp_pass, p.smtp_verified
+          `SELECT u.full_name, u.email, p.smtp_host, p.smtp_port, p.smtp_user, p.smtp_pass, p.smtp_verified, p.google_gmail_connected
            FROM users u
            LEFT JOIN student_profiles p ON p.user_id = u.id
            WHERE u.id = ?`
         )
         .get(user.id) as Record<string, unknown> | undefined;
 
-      const toEmail = String(
+      const rawToEmail = String(
         body.to || body.toEmail || body.from_email || body.recruiterEmail || msgRow?.from_email || ""
       ).trim();
+      const toEmail = sanitizeSingleEmail(rawToEmail);
+      if (rawToEmail && !toEmail) {
+        return NextResponse.json(
+          { ok: false, sentLive: false, error: "Invalid recipient email address" },
+          { status: 400 }
+        );
+      }
       const rawMsgSubject = String(msgRow?.subject || "Application Update").trim();
-      const replySubject = String(
+      const rawReplySubject = String(
         body.subject ||
           (/^re:/i.test(rawMsgSubject) ? rawMsgSubject : `Re: ${rawMsgSubject}`)
       ).trim();
+      const replySubject = sanitizeHeaderText(rawReplySubject, "Application Update");
       const replyText = String(
         body.body || body.replyBody || body.text || body.body_text || ""
       ).trim();
@@ -339,77 +352,111 @@ export async function POST(request: Request) {
       }
 
       const smtpVerified = Boolean(profileRow?.smtp_verified);
+      const googleGmailConnected = Boolean(profileRow?.google_gmail_connected);
       const smtpHost = String(profileRow?.smtp_host || "smtp.gmail.com").trim();
       const smtpPort = Number(profileRow?.smtp_port || 587);
-      const smtpUser = String(profileRow?.smtp_user || "").trim();
+      const smtpUser = sanitizeSingleEmail(String(profileRow?.smtp_user || ""));
       const decryptedPass = decryptSecret(String(profileRow?.smtp_pass || ""));
       const normalizedPass = smtpHost.includes("gmail")
         ? decryptedPass.replace(/\s+/g, "")
         : decryptedPass.trim();
-      const senderName = String(profileRow?.full_name || user.full_name || "Applicant").trim();
+      const senderName = sanitizeDisplayName(
+        String(profileRow?.full_name || user.full_name || "Applicant"),
+        "Applicant"
+      );
 
       let sentLive = false;
       let statusMessage = "";
 
-      if (smtpVerified && smtpUser && normalizedPass && toEmail.includes("@")) {
-        const isSimulatedMsg = String(msgRow?.message_id || "").startsWith("sim-gmail-");
-        if (isSimulatedMsg && !body.to && !body.toEmail) {
-          // Simulated HR emails point to synthetic corporate addresses — avoid bouncing student's real Gmail!
-          sentLive = false;
-          statusMessage = `Simulated HR thread: reply recorded cleanly in your ${String(msgRow?.company || "company")} pipeline without sending to synthetic address (${toEmail}).`;
-        } else {
-          const sendWithPort = async (port: number) => {
-            const transporter = nodemailer.createTransport({
-              host: smtpHost,
-              port,
-              secure: port === 465,
-              connectionTimeout: 8000,
-              greetingTimeout: 8000,
-              socketTimeout: 12000,
-              auth: {
-                user: smtpUser,
-                pass: normalizedPass,
-              },
-            });
+      const isSimulatedMsg = String(msgRow?.message_id || "").startsWith("sim-gmail-");
+      if (isSimulatedMsg && !body.to && !body.toEmail) {
+        // Simulated HR emails point to synthetic corporate addresses — avoid bouncing student's real Gmail!
+        sentLive = false;
+        statusMessage = `Simulated HR thread: reply recorded cleanly in your ${String(msgRow?.company || "company")} pipeline without sending to synthetic address (${toEmail}).`;
+      } else if (smtpVerified && smtpUser && normalizedPass && toEmail) {
+        const sendWithPort = async (port: number) => {
+          const transporter = nodemailer.createTransport({
+            host: smtpHost,
+            port,
+            secure: port === 465,
+            connectionTimeout: 8000,
+            greetingTimeout: 8000,
+            socketTimeout: 12000,
+            auth: {
+              user: smtpUser,
+              pass: normalizedPass,
+            },
+          });
 
-            const rfcMessageId = String(msgRow?.message_id || "");
-            const hasValidMsgIdHeader = rfcMessageId.startsWith("<") && rfcMessageId.endsWith(">");
+          const rfcMessageId = String(msgRow?.message_id || "").trim();
+          const hasValidMsgIdHeader =
+            rfcMessageId.startsWith("<") &&
+            rfcMessageId.endsWith(">") &&
+            !/[\r\n]/.test(rfcMessageId);
 
-            await transporter.sendMail({
-              from: `"${senderName}" <${smtpUser}>`,
-              to: toEmail,
-              replyTo: smtpUser,
-              subject: replySubject,
-              text: replyText,
-              ...(hasValidMsgIdHeader
-                ? { inReplyTo: rfcMessageId, references: rfcMessageId }
-                : {}),
-            });
-          };
+          await transporter.sendMail({
+            from: `"${senderName}" <${smtpUser}>`,
+            to: toEmail,
+            replyTo: smtpUser,
+            subject: replySubject,
+            text: replyText,
+            ...(hasValidMsgIdHeader
+              ? { inReplyTo: rfcMessageId, references: rfcMessageId }
+              : {}),
+          });
+        };
 
+        try {
           try {
-            try {
-              await sendWithPort(smtpPort);
-            } catch (primaryErr) {
-              const errStr = primaryErr instanceof Error ? primaryErr.message : "";
-              if (smtpPort === 587 && /ETIMEDOUT|ECONNREFUSED|timeout/i.test(errStr)) {
-                await sendWithPort(465);
-              } else {
-                throw primaryErr;
-              }
+            await sendWithPort(smtpPort);
+          } catch (primaryErr) {
+            const errStr = primaryErr instanceof Error ? primaryErr.message : "";
+            if (smtpPort === 587 && /ETIMEDOUT|ECONNREFUSED|timeout/i.test(errStr)) {
+              await sendWithPort(465);
+            } else {
+              throw primaryErr;
             }
-            sentLive = true;
-            statusMessage = `Reply sent live via ${smtpUser} to ${toEmail}!`;
-          } catch (smtpErr) {
-            const errStr = smtpErr instanceof Error ? smtpErr.message : "SMTP delivery error";
-            sentLive = false;
-            statusMessage = `Reply saved in tracker (live SMTP could not deliver: ${errStr}).`;
           }
+          sentLive = true;
+          statusMessage = `Reply sent live via ${smtpUser} to ${toEmail}!`;
+        } catch (smtpErr) {
+          const errStr = smtpErr instanceof Error ? smtpErr.message : "SMTP delivery error";
+          return NextResponse.json(
+            {
+              ok: false,
+              sentLive: false,
+              error: `Live SMTP delivery failed: ${errStr}`,
+              message: `Live SMTP delivery failed: ${errStr}`,
+            },
+            { status: 502 }
+          );
         }
+      } else if (googleGmailConnected && toEmail) {
+        const gmailRes = await sendEmailViaGmailRestApi(user.id, {
+          to: toEmail,
+          subject: replySubject,
+          body: replyText,
+          fromName: senderName,
+          requireAttachment: false,
+        });
+        if (!gmailRes.ok) {
+          const errStr = gmailRes.error || "Gmail REST API delivery error";
+          return NextResponse.json(
+            {
+              ok: false,
+              sentLive: false,
+              error: `Live Gmail delivery failed: ${errStr}`,
+              message: `Live Gmail delivery failed: ${errStr}`,
+            },
+            { status: 502 }
+          );
+        }
+        sentLive = true;
+        statusMessage = `Reply sent live via Google Gmail OAuth to ${toEmail}!`;
       } else {
         sentLive = false;
         statusMessage =
-          "Reply note saved to your Application Pipeline! Connect & verify your 16-character Gmail App Password in Settings to dispatch live via Gmail.";
+          "Reply note saved to your Application Pipeline! Connect & verify your 16-character Gmail App Password or Google OAuth in Settings to dispatch live via Gmail.";
       }
 
       // Mark inbox message read & record reply note on matching application
@@ -549,14 +596,29 @@ export async function POST(request: Request) {
     const nowIso = new Date().toISOString();
     const snippet = (bodyText || subject).replace(/\s+/g, " ").slice(0, 200);
 
-    // Find or create matching application in Tracker so Interview & HR Reply counts update automatically!
-    let appId = body.applicationId ? Number(body.applicationId) : null;
-    if (!appId) {
+    // Find matching VERIFIED submitted application in Tracker — never promote queued/external_opened or fabricate unverified rows!
+    let appId: number | null = null;
+    if (body.applicationId) {
+      const providedApp = db
+        .prepare(
+          `SELECT id, status, verified_submission FROM applications WHERE id = ? AND student_id = ? AND ${VERIFIED_SUBMITTED_SQL} LIMIT 1`
+        )
+        .get(Number(body.applicationId), user.id) as
+        | { id: number; status?: string; verified_submission?: number }
+        | undefined;
+      if (
+        providedApp &&
+        Number(providedApp.verified_submission) === 1 &&
+        SUBMITTED_STATUSES_SET.has(String(providedApp.status || ""))
+      ) {
+        appId = Number(providedApp.id);
+      }
+    } else {
       const existingApp = db
         .prepare(
-          "SELECT id FROM applications WHERE student_id = ? AND lower(company) = lower(?) ORDER BY id DESC LIMIT 1"
+          `SELECT id FROM applications WHERE student_id = ? AND lower(company) = lower(?) AND ${VERIFIED_SUBMITTED_SQL} ORDER BY id DESC LIMIT 1`
         )
-        .get(user.id, company);
+        .get(user.id, company) as { id: number } | undefined;
       if (existingApp) {
         appId = Number(existingApp.id);
       }
@@ -590,30 +652,6 @@ export async function POST(request: Request) {
         appId,
         user.id
       );
-    } else {
-      const jobCat = inferJobCategory(roleTitle, company);
-      const ins = db
-        .prepare(
-          `INSERT INTO applications
-            (student_id, company, role_title, channel, match_score, status, recipient_email, delivery_note, hr_replied, reply_summary, reply_received_at, interview_round, interview_date, interview_mode, meeting_link, job_category, applied_at, updated_at)
-           VALUES (?, ?, ?, 'gmail_sync', 88, ?, ?, 'Logged in HR Replies & Tracker', 1, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
-        )
-        .run(
-          user.id,
-          company,
-          roleTitle,
-          targetStatus,
-          fromEmail,
-          `${subject || "HR Reply"}: ${snippet}`.slice(0, 250),
-          nowIso,
-          interviewRound,
-          detectedDate,
-          interviewMode,
-          meetingLink,
-          jobCat,
-          nowIso
-        );
-      appId = Number(ins.lastInsertRowid);
     }
 
     const msgId = `inapp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
