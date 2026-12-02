@@ -539,6 +539,7 @@ export async function PATCH(request: Request) {
   try {
     const body = (await request.json()) as {
       id?: number;
+      jobId?: number;
       status?: string;
       confirmExternalSubmission?: boolean;
       hr_replied?: boolean;
@@ -563,8 +564,8 @@ export async function PATCH(request: Request) {
       "failed",
     ]);
 
-    if (!body.id) {
-      return NextResponse.json({ error: "Application id is required" }, { status: 400 });
+    if (!body.id && !body.jobId) {
+      return NextResponse.json({ error: "Application id or jobId is required" }, { status: 400 });
     }
     if (
       body.status !== undefined &&
@@ -584,16 +585,106 @@ export async function PATCH(request: Request) {
       // Non-fatal cleanup
     }
   }
-    const existing =
-      user.role === "admin"
-        ? db.prepare("SELECT * FROM applications WHERE id = ?").get(body.id)
-        : db
-            .prepare("SELECT * FROM applications WHERE id = ? AND student_id = ?")
-            .get(body.id, user.id);
+    let existing =
+      body.id && body.id > 0
+        ? user.role === "admin"
+          ? db.prepare("SELECT * FROM applications WHERE id = ?").get(body.id)
+          : db
+              .prepare("SELECT * FROM applications WHERE id = ? AND student_id = ?")
+              .get(body.id, user.id)
+        : undefined;
+
+    if (!existing && body.jobId && body.jobId > 0) {
+      existing =
+        user.role === "admin"
+          ? db.prepare("SELECT * FROM applications WHERE job_id = ? ORDER BY id DESC LIMIT 1").get(body.jobId)
+          : db
+              .prepare("SELECT * FROM applications WHERE job_id = ? AND student_id = ? ORDER BY id DESC LIMIT 1")
+              .get(body.jobId, user.id);
+    }
+
+    if (!existing && body.jobId && body.jobId > 0 && user.role === "student") {
+      const canCreateExternal =
+        requestedStatus === "external_opened" ||
+        (Boolean(requestedStatus && SUBMITTED_STATUSES_SET.has(requestedStatus)) &&
+          body.confirmExternalSubmission === true);
+      if (canCreateExternal) {
+        const job = db
+          .prepare("SELECT id, company, title, apply_url, hr_email, category FROM jobs WHERE id = ?")
+          .get(body.jobId) as
+          | {
+              id: number;
+              company: string;
+              title: string;
+              apply_url: string | null;
+              hr_email: string | null;
+              category: string | null;
+            }
+          | undefined;
+        if (job) {
+          const nowIsoCreate = new Date().toISOString();
+          const isConfirmedCreate =
+            Boolean(requestedStatus && SUBMITTED_STATUSES_SET.has(requestedStatus)) &&
+            body.confirmExternalSubmission === true;
+          const createStatus = requestedStatus || "external_opened";
+          const createVerified = isConfirmedCreate ? 1 : 0;
+          const createExternalConfirmedAt = isConfirmedCreate ? nowIsoCreate : "";
+          const createDeliveryNote = isConfirmedCreate
+            ? "User confirmed external application submission via ApplyPulse Cockpit"
+            : "External application site opened via ApplyPulse Cockpit — awaiting user confirmation";
+          const insertRes = db
+            .prepare(
+              `INSERT INTO applications
+                (student_id, job_id, hr_contact_id, company, role_title, channel, match_score, matched_skills_json, cover_letter, email_subject, status, verified_submission, external_confirmed_at, opened_at, apply_url, recipient_email, delivery_note, job_category, applied_at)
+               VALUES (?, ?, NULL, ?, ?, 'external_site', 0, '[]', '', '', ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END)`
+            )
+            .run(
+              user.id,
+              job.id,
+              job.company,
+              job.title,
+              createStatus,
+              createVerified,
+              createExternalConfirmedAt,
+              nowIsoCreate,
+              job.apply_url || "",
+              job.hr_email || "",
+              createDeliveryNote,
+              job.category || "",
+              createVerified
+            );
+          const createdId = Number(insertRes.lastInsertRowid);
+          await saveServerlessStateOverlay(user.id);
+          try {
+            publishRealtimeEvent({
+              type: "application_created",
+              userId: user.id,
+              data: {
+                applicationId: createdId,
+                jobId: job.id,
+                status: createStatus,
+                verified_submission: Boolean(createVerified),
+              },
+            });
+          } catch {
+            // non-fatal SSE publish
+          }
+          return NextResponse.json({
+            ok: true,
+            id: createdId,
+            status: createStatus,
+            verified_submission: Boolean(createVerified),
+            opened_at: nowIsoCreate,
+            external_confirmed_at: createExternalConfirmedAt,
+          });
+        }
+      }
+    }
 
     if (!existing) {
       return NextResponse.json({ error: "Application not found" }, { status: 404 });
     }
+    const targetAppId = Number(existing.id);
 
     const existingVerified = Number(existing.verified_submission || 0);
     const existingStatus = String(existing.status || "");
@@ -753,12 +844,12 @@ export async function PATCH(request: Request) {
       body.meeting_link ?? null,
       body.placed_ctc ?? null,
       nextPlacedAt,
-      body.id
+      targetAppId
     );
 
     // Keep in-app HR Replies & Gmail Inbox synchronized when HR replies or interviews are logged
     if (nextReplied === 1 || ["replied", "interview", "offer", "placed"].includes(nextStatus)) {
-      const updated = db.prepare("SELECT * FROM applications WHERE id = ?").get(body.id);
+      const updated = db.prepare("SELECT * FROM applications WHERE id = ?").get(targetAppId);
       if (updated) {
         const sid = Number(updated.student_id);
         const category =
@@ -812,7 +903,7 @@ export async function PATCH(request: Request) {
         type: "application_updated",
         userId: Number(existing.student_id),
         data: {
-          applicationId: body.id,
+          applicationId: targetAppId,
           status: nextStatus,
           verified_submission: Boolean(nextVerified),
         },
@@ -823,6 +914,7 @@ export async function PATCH(request: Request) {
 
     return NextResponse.json({
       ok: true,
+      id: targetAppId,
       status: nextStatus,
       verified_submission: Boolean(nextVerified),
       opened_at: nextOpenedAt,

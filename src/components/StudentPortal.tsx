@@ -2414,17 +2414,33 @@ export function StudentPortal({
     // Record external_opened without inflating verified submitted counts
     try {
       if (item.applicationId > 0) {
-        await fetch("/api/applications", {
+        const openRes = await fetch("/api/applications", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: item.applicationId, status: "external_opened" }),
+          body: JSON.stringify({
+            id: item.applicationId,
+            jobId: item.jobId,
+            status: "external_opened",
+          }),
         });
+        if (openRes.ok) {
+          const openData = await openRes.json().catch(() => ({}));
+          if (openData.id) {
+            setCockpitItem((prev) => (prev ? { ...prev, applicationId: Number(openData.id) } : prev));
+          }
+        }
       } else if (item.jobId > 0) {
-        await fetch("/api/applications", {
+        const openRes = await fetch("/api/applications", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ jobId: item.jobId, status: "external_opened" }),
         });
+        if (openRes.ok) {
+          const openData = await openRes.json().catch(() => ({}));
+          if (openData.id) {
+            setCockpitItem((prev) => (prev ? { ...prev, applicationId: Number(openData.id) } : prev));
+          }
+        }
       }
     } catch {
       // non-fatal
@@ -2476,6 +2492,28 @@ export function StudentPortal({
 
   function openDockedExternalWindow(url: string) {
     if (typeof window === "undefined" || !url) return;
+    if (extensionReady && cockpitItem) {
+      void (async () => {
+        const resume = await getResumeForExtension();
+        const extProfile = buildExtensionProfilePayload();
+        window.postMessage(
+          {
+            source: "applypulse-webapp",
+            type: "APPLYPULSE_SWARM_LAUNCH",
+            requestId: Date.now(),
+            profile: extProfile,
+            resume,
+            jobs: [
+              {
+                ...cockpitItem,
+                coverLetter: cockpitData?.coverLetter || cockpitItem.coverLetter || "",
+              },
+            ],
+          },
+          window.location.origin
+        );
+      })();
+    }
     const w = Math.max(520, Math.floor((window.screen?.availWidth || 1280) * 0.5));
     const h = Math.max(640, window.screen?.availHeight || 820);
     const left = Math.max(0, (window.screen?.availWidth || 1280) - w);
@@ -2499,7 +2537,7 @@ export function StudentPortal({
     setCockpitConfirmBusy(true);
     try {
       const usePost = cockpitItem.applicationId <= 0 && cockpitItem.jobId > 0;
-      const res = await fetch("/api/applications", {
+      let res = await fetch("/api/applications", {
         method: usePost ? "POST" : "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(
@@ -2511,11 +2549,23 @@ export function StudentPortal({
               }
             : {
                 id: cockpitItem.applicationId,
+                jobId: cockpitItem.jobId,
                 status: "applied",
                 confirmExternalSubmission: true,
               }
         ),
       });
+      if (!usePost && res.status === 404 && cockpitItem.jobId > 0) {
+        res = await fetch("/api/applications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jobId: cockpitItem.jobId,
+            status: "applied",
+            confirmExternalSubmission: true,
+          }),
+        });
+      }
       if (res.ok) {
         notify(`✓ Confirmed submission for ${cockpitItem.company}!`, "success");
         setExternalApplyQueue((prev) =>
@@ -2541,7 +2591,7 @@ export function StudentPortal({
     setConfirmingExternalBusy(true);
     try {
       const usePost = confirmingExternalApp.id <= 0 && Boolean(confirmingExternalApp.jobId);
-      const res = await fetch("/api/applications", {
+      let res = await fetch("/api/applications", {
         method: usePost ? "POST" : "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(
@@ -2553,11 +2603,23 @@ export function StudentPortal({
               }
             : {
                 id: confirmingExternalApp.id,
+                jobId: confirmingExternalApp.jobId,
                 status: "applied",
                 confirmExternalSubmission: true,
               }
         ),
       });
+      if (!usePost && res.status === 404 && confirmingExternalApp.jobId) {
+        res = await fetch("/api/applications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jobId: confirmingExternalApp.jobId,
+            status: "applied",
+            confirmExternalSubmission: true,
+          }),
+        });
+      }
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(
