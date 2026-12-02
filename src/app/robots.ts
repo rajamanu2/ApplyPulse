@@ -6,6 +6,21 @@ export default function robots(): MetadataRoute.Robots {
   return {
     rules: [
       {
+        userAgent: [
+          "HTTrack",
+          "WebStripper",
+          "SiteSnagger",
+          "Teleport",
+          "wget",
+          "ia_archiver",
+          "CCBot",
+          "GPTBot",
+          "ClaudeBot",
+          "Bytespider",
+        ],
+        disallow: ["/"],
+      },
+      {
         userAgent: "*",
         allow: [
           "/",
@@ -13,7 +28,7 @@ export default function robots(): MetadataRoute.Robots {
           "/auto-apply/",
           "/vs/",
         ],
-        disallow: ["/api/", "/admin"],
+        disallow: ["/api/", "/admin", "/_next/"],
       },
     ],
     sitemap: `${siteUrl}/sitemap.xml`,
