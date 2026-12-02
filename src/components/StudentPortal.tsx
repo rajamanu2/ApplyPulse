@@ -1562,33 +1562,41 @@ export function StudentPortal({
       if (event.data.type === "APPLYPULSE_EXT_CONFIRMED") {
         const meta = event.data.jobMeta || {};
         try {
-          if (meta.applicationId > 0) {
-            await fetch("/api/applications", {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                id: Number(meta.applicationId),
-                status: "applied",
-                confirmExternalSubmission: true,
-              }),
-            });
-          } else if (meta.jobId > 0) {
-            await fetch("/api/applications", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                jobId: Number(meta.jobId),
-                status: "applied",
-                confirmExternalSubmission: true,
-              }),
-            });
+          const confirmRes = await fetch("/api/applications", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: Number(meta.applicationId || 0) > 0 ? Number(meta.applicationId) : undefined,
+              jobId: Number(meta.jobId || 0) > 0 ? Number(meta.jobId) : undefined,
+              company: meta.company || undefined,
+              roleTitle: meta.roleTitle || undefined,
+              applyUrl: meta.applyUrl || undefined,
+              status: "applied",
+              confirmExternalSubmission: true,
+            }),
+          });
+          if (confirmRes.ok) {
+            setExternalApplyQueue((prev) =>
+              prev.filter(
+                (q) =>
+                  q.jobId !== Number(meta.jobId || 0) &&
+                  q.applicationId !== Number(meta.applicationId || 0)
+              )
+            );
+            setCockpitItem((prev) =>
+              prev &&
+              (prev.jobId === Number(meta.jobId || 0) ||
+                prev.applicationId === Number(meta.applicationId || 0))
+                ? null
+                : prev
+            );
+            notify(
+              `✓ Confirmed submission for ${meta.company || "external job"} via ApplyPulse Swarm Extension!`,
+              "success"
+            );
+            await loadData();
+            void backupVaultToBrowser();
           }
-          notify(
-            `✓ Confirmed submission for ${meta.company || "external job"} via ApplyPulse Swarm Extension!`,
-            "success"
-          );
-          await loadData();
-          void backupVaultToBrowser();
         } catch {
           // ignore
         }
@@ -2510,6 +2518,18 @@ export function StudentPortal({
       });
       const data = await res.json();
       if (res.ok && data.ok) {
+        if (typeof data.applyUrl === "string" && data.applyUrl.trim()) {
+          const resolvedUrl = data.applyUrl.trim();
+          setCockpitItem((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  applyUrl: resolvedUrl,
+                  atsPlatform: data.atsPlatform || prev.atsPlatform,
+                }
+              : prev
+          );
+        }
         setCockpitData({
           atsPlatform: data.atsPlatform || item.atsPlatform || "External Career Site",
           resumeFilename: data.resumeFilename || profile.resume_filename || "",
@@ -2551,6 +2571,7 @@ export function StudentPortal({
             source: "applypulse-webapp",
             type: "APPLYPULSE_SWARM_LAUNCH",
             requestId: Date.now(),
+            skipTabCreate: true,
             profile: extProfile,
             resume,
             jobs: [

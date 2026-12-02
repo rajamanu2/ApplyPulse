@@ -3,6 +3,7 @@
 const PROFILE_KEY = "applypulse_profile_v1";
 const RESUME_KEY = "applypulse_resume_v1";
 const TAB_JOBS_KEY = "applypulse_tab_jobs_v1";
+const PENDING_URL_JOB_KEY = "applypulse_pending_url_job_v1";
 
 async function getTabJobs() {
   const res = await chrome.storage.local.get(TAB_JOBS_KEY);
@@ -66,10 +67,23 @@ async function injectAndAutofillTab(tabId, jobOverride) {
   }
 }
 
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.status !== "complete") return;
   const map = await getTabJobs();
-  const job = map[String(tabId)];
+  let job = map[String(tabId)];
+  if (!job && tab && tab.url && /^https?:\/\//i.test(tab.url)) {
+    const stored = await chrome.storage.local.get(PENDING_URL_JOB_KEY);
+    const pending = stored[PENDING_URL_JOB_KEY];
+    if (
+      pending &&
+      Date.now() - Number(pending.savedAt || 0) < 45000 &&
+      !/student-job-portal-kappa\.vercel\.app|localhost:3000/i.test(tab.url)
+    ) {
+      job = pending;
+      await setTabJob(tabId, job);
+      await chrome.storage.local.remove(PENDING_URL_JOB_KEY);
+    }
+  }
   if (!job) return;
   await injectAndAutofillTab(tabId, job);
 });
@@ -104,6 +118,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       if (message.resume && message.resume.base64) {
         await chrome.storage.local.set({ [RESUME_KEY]: message.resume });
+      }
+      if (message.skipTabCreate && jobs[0]) {
+        await chrome.storage.local.set({
+          [PENDING_URL_JOB_KEY]: {
+            ...jobs[0],
+            portalTabId: sender.tab ? sender.tab.id : null,
+            savedAt: Date.now(),
+          },
+        });
+        sendResponse({ ok: true, openedCount: 0, armedDockedPopup: true });
+        return;
       }
       const openedTabs = [];
       for (let i = 0; i < Math.min(jobs.length, 5); i++) {

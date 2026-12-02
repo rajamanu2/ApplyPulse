@@ -1735,7 +1735,13 @@ export async function syncOpenJobsFromApis(): Promise<{
             target.compBand,
             `Direct AshbyHQ ATS product & engineering role (${j.department || "Engineering"}): ${j.title}.`,
             dynamicTags,
-            j.jobUrl || j.applyUrl || target.homepage,
+            j.applyUrl ||
+              (j.jobUrl
+                ? `${j.jobUrl.replace(/\/+$/, "").replace(/\/application$/i, "")}/application`
+                : "") ||
+              (j.id
+                ? `https://jobs.ashbyhq.com/${target.board}/${j.id}/application`
+                : target.homepage),
             j.publishedAt || new Date().toISOString()
           );
         }

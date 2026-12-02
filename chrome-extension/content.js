@@ -309,16 +309,28 @@
       if (/location|city|state|region/.test(hint) && !/country.?code/.test(hint)) {
         return { key: "location", value: profile.location };
       }
+      if (/authorized|work.?permit|legally|eligible|sponsorship|visa/.test(hint)) {
+        return {
+          key: "workAuth",
+          value: /sponsor|require.*visa/.test(hint) ? "No" : "Yes",
+        };
+      }
+      if (/relocat|remote|hybrid|onsite/.test(hint)) {
+        return { key: "relocate", value: "Yes" };
+      }
+      if (/hear.?about|source|referral|how.?did.?you/.test(hint)) {
+        return { key: "source", value: "Company Career Site" };
+      }
       return null;
     }
 
     // <input> matching
-    if (type === "email" || /e-?mail/.test(hint)) {
+    if (type === "email" || /e-?mail|_systemfield_email/.test(hint)) {
       return { key: "email", value: profile.email };
     }
     if (
       type === "tel" ||
-      (/phone|mobile|contact.?number|whatsapp|cell|telephone/.test(hint) &&
+      (/phone|mobile|contact.?number|whatsapp|cell|telephone|_systemfield_phone/.test(hint) &&
         !/country.?code|extension/.test(hint))
     ) {
       return { key: "phone", value: profile.phone };
@@ -351,7 +363,7 @@
       return { key: "lastName", value: profile.lastName };
     }
     if (
-      /(full.?name|candidate.?name|applicant.?name|your.?name|\bname\b)/.test(
+      /(full.?name|candidate.?name|applicant.?name|your.?name|_systemfield_name|\bname\b)/.test(
         hint
       ) &&
       !/company|employer|school|university|college|institute|ref|project|user|manager|supervisor|emergency|middle|file/.test(
@@ -359,6 +371,12 @@
       )
     ) {
       return { key: "fullName", value: profile.fullName };
+    }
+    if (/authorized|work.?permit|legally|eligible/.test(hint) && !/sponsor/.test(hint)) {
+      return { key: "workAuth", value: "Yes" };
+    }
+    if (/hear.?about|how.?did.?you/.test(hint)) {
+      return { key: "source", value: "Company Career Site" };
     }
     if (
       /graduat|pass.?out|year.?of.?pass|class.?of|completion.?year|expected.?grad/.test(

@@ -92,6 +92,96 @@ function draftAnswerForQuestion(
     .join(", ")}, I can contribute directly to ${ctx.company}'s ${ctx.roleTitle} team.`;
 }
 
+function pickBestRoleMatch<T extends { title?: string }>(items: T[], roleTitle: string): T | undefined {
+  if (!items.length) return undefined;
+  const targetTokens = (roleTitle || "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length > 2);
+  if (targetTokens.length === 0) return items[0];
+  let best = items[0];
+  let bestScore = -1;
+  for (const item of items) {
+    const titleLower = (item.title || "").toLowerCase();
+    let score = 0;
+    for (const tok of targetTokens) {
+      if (titleLower.includes(tok)) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return best;
+}
+
+async function resolveDirectApplyUrl(
+  rawUrl: string,
+  roleTitle: string,
+  company: string
+): Promise<string> {
+  const url = (rawUrl || "").trim();
+  if (!url) return url;
+
+  try {
+    // Ashby job overview -> /application
+    const ashbyJobMatch = url.match(/^https?:\/\/jobs\.ashbyhq\.com\/([^/?#]+)\/([0-9a-f-]{12,})\/?$/i);
+    if (ashbyJobMatch) {
+      return `https://jobs.ashbyhq.com/${ashbyJobMatch[1]}/${ashbyJobMatch[2]}/application`;
+    }
+
+    // Ashby board root -> resolve matching role's direct /application URL
+    const ashbyBoardMatch = url.match(/^https?:\/\/jobs\.ashbyhq\.com\/([^/?#]+)\/?$/i);
+    if (ashbyBoardMatch) {
+      const board = ashbyBoardMatch[1];
+      const res = await fetch(`https://api.ashbyhq.com/posting-api/job-board/${board}`, {
+        signal: AbortSignal.timeout(3500),
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          jobs?: Array<{ id?: string; title?: string; applyUrl?: string; jobUrl?: string }>;
+        };
+        const match = pickBestRoleMatch(json.jobs || [], roleTitle);
+        if (match?.applyUrl) return match.applyUrl;
+        if (match?.id) return `https://jobs.ashbyhq.com/${board}/${match.id}/application`;
+        if (match?.jobUrl) return `${match.jobUrl.replace(/\/+$/, "")}/application`;
+      }
+    }
+
+    // Lever job overview -> /apply
+    const leverJobMatch = url.match(/^https?:\/\/jobs\.lever\.co\/([^/?#]+)\/([0-9a-f-]{12,})\/?$/i);
+    if (leverJobMatch) {
+      return `https://jobs.lever.co/${leverJobMatch[1]}/${leverJobMatch[2]}/apply`;
+    }
+
+    // Greenhouse board root or GitLab all-jobs -> resolve direct Greenhouse job URL
+    const ghBoardMatch = url.match(
+      /^https?:\/\/(?:boards|job-boards)\.greenhouse\.io\/([^/?#]+)\/?$/i
+    );
+    const isGitLabAllJobs =
+      /about\.gitlab\.com\/jobs/i.test(url) || /\bgitlab\b/i.test(company);
+    const ghBoard = ghBoardMatch?.[1] || (isGitLabAllJobs && !/greenhouse\.io/i.test(url) ? "gitlab" : "");
+    if (ghBoard) {
+      const res = await fetch(`https://boards-api.greenhouse.io/v1/boards/${ghBoard}/jobs`, {
+        signal: AbortSignal.timeout(3500),
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          jobs?: Array<{ title?: string; absolute_url?: string }>;
+        };
+        const match = pickBestRoleMatch(json.jobs || [], roleTitle);
+        if (match?.absolute_url) return match.absolute_url;
+      }
+    }
+  } catch {
+    // non-fatal URL resolution
+  }
+
+  return url;
+}
+
 async function extractLiveQuestions(
   applyUrl: string,
   ctx: Parameters<typeof draftAnswerForQuestion>[1]
@@ -253,6 +343,7 @@ export async function POST(request: Request) {
       }
     }
 
+    applyUrl = await resolveDirectApplyUrl(applyUrl, roleTitle, company);
     const atsPlatform = detectAtsPlatform(applyUrl);
     const li = profile.linkedin_profile;
     const fullName = li?.fullName || profile.full_name || user.full_name || "";
