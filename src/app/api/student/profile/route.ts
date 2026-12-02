@@ -12,6 +12,7 @@ import { isCorruptedFieldValue, normalizeAndDedupeSkills } from "@/lib/resume-pa
 import { generateTailoredCoverLetter } from "@/lib/cover-letter-engine";
 import { publishRealtimeEvent, type RealtimeEventType } from "@/lib/realtime-bus";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
+import { hasWorkingProfessionalSignals } from "@/lib/track-regulation";
 
 export const dynamic = "force-dynamic";
 
@@ -205,7 +206,7 @@ export async function PATCH(request: Request) {
       user.id
     );
 
-    const normalizedTrack =
+    let normalizedTrack: "student_passout" | "working_professional" | null =
       body.candidate_track === "student_passout" || body.candidate_track === "working_professional"
         ? body.candidate_track
         : null;
@@ -226,7 +227,10 @@ export async function PATCH(request: Request) {
       db.prepare("INSERT OR IGNORE INTO student_profiles (user_id) VALUES (?)").run(user.id);
       const prevSmtpRow = db
         .prepare(
-          "SELECT smtp_host, smtp_port, smtp_user, smtp_pass, smtp_verified FROM student_profiles WHERE user_id = ? LIMIT 1"
+          `SELECT smtp_host, smtp_port, smtp_user, smtp_pass, smtp_verified,
+                  candidate_track, years_of_experience, current_company,
+                  current_designation, current_ctc, experience_level, headline, resume_text
+           FROM student_profiles WHERE user_id = ? LIMIT 1`
         )
         .get(user.id) as
         | {
@@ -235,8 +239,53 @@ export async function PATCH(request: Request) {
             smtp_user?: string;
             smtp_pass?: string;
             smtp_verified?: number;
+            candidate_track?: string;
+            years_of_experience?: string;
+            current_company?: string;
+            current_designation?: string;
+            current_ctc?: string;
+            experience_level?: string;
+            headline?: string;
+            resume_text?: string;
           }
         | undefined;
+
+      const prevTrack = String(prevSmtpRow?.candidate_track || "").trim();
+      const incomingHasWorkProSignals = hasWorkingProfessionalSignals({
+        years_of_experience: body.years_of_experience,
+        experience_level: body.experience_level,
+        current_company: body.current_company,
+        current_designation: body.current_designation,
+        current_ctc: body.current_ctc,
+        headline: body.headline,
+      });
+      const existingHasWorkProSignals = prevSmtpRow
+        ? hasWorkingProfessionalSignals(prevSmtpRow)
+        : false;
+
+      if (
+        normalizedTrack === "student_passout" &&
+        (prevTrack === "working_professional" ||
+          existingHasWorkProSignals ||
+          incomingHasWorkProSignals)
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Working professional or experienced profiles (2+ yrs / current company) cannot switch to the ₹0 Student track.",
+            code: "STUDENT_TRACK_RESTRICTED",
+          },
+          { status: 403 }
+        );
+      }
+
+      if (
+        normalizedTrack !== "working_professional" &&
+        prevTrack !== "working_professional" &&
+        incomingHasWorkProSignals
+      ) {
+        normalizedTrack = "working_professional";
+      }
 
       const prevHost = String(prevSmtpRow?.smtp_host || "smtp.gmail.com").trim();
       const prevPort = Number(prevSmtpRow?.smtp_port || 587);

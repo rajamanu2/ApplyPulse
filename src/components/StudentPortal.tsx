@@ -53,6 +53,7 @@ import {
   SakugaSparkIcon,
 } from "./SakugaNavEffects";
 import { AgentSwarmOverlay } from "./AgentSwarmOverlay";
+import { GmailSetupGuideModal } from "./GmailSetupGuideModal";
 import { AtsStudioTab } from "./AtsStudioTab";
 import { LiveInterviewArena } from "./LiveInterviewArena";
 import { SubscriptionTab } from "./SubscriptionTab";
@@ -393,6 +394,7 @@ export function StudentPortal({
     callbackUrl?: string;
   } | null>(null);
   const [showGoogleSetupTip, setShowGoogleSetupTip] = useState(false);
+  const [showGmailGuideModal, setShowGmailGuideModal] = useState(false);
   const [copiedCallback, setCopiedCallback] = useState(false);
   const [showAppPass, setShowAppPass] = useState(false);
   const [gmailLiveConnected, setGmailLiveConnected] = useState<boolean>(
@@ -1910,6 +1912,11 @@ export function StudentPortal({
             : "💼 Switched to Working Professional Mode — Lateral Experience & SaaS Quota Active!",
           "success"
         );
+      } else if (nextTrack === "student_passout") {
+        setPersonaForm((prev) => ({
+          ...prev,
+          candidate_track: "working_professional",
+        }));
       }
     } finally {
       setSwitchingTrack(false);
@@ -3904,11 +3911,28 @@ export function StudentPortal({
                   </p>
                 </div>
 
-                <div className="rounded-2xl bg-indigo-50/70 border border-indigo-100 p-4 text-xs text-indigo-950 space-y-1">
-                  <div className="font-bold">How to get a Gmail App Password (30 sec):</div>
+                <div className="rounded-2xl bg-indigo-50/70 border border-indigo-100 p-4 text-xs text-indigo-950 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold">How to get a Gmail App Password (30 sec):</div>
+                    <button
+                      type="button"
+                      onClick={() => setShowGmailGuideModal(true)}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Step-by-Step Setup Guide &amp; Links
+                    </button>
+                  </div>
                   <div>
-                    1. Visit <strong>myaccount.google.com/apppasswords</strong> (2-Step Verification
-                    must be ON).
+                    1. Visit{" "}
+                    <a
+                      href="https://myaccount.google.com/apppasswords"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-bold underline text-indigo-700 hover:text-indigo-900"
+                    >
+                      myaccount.google.com/apppasswords
+                    </a>{" "}
+                    (2-Step Verification must be ON).
                   </div>
                   <div>2. Create an app password named &ldquo;ApplyPulse&rdquo; and paste below.</div>
                 </div>
@@ -4109,6 +4133,10 @@ export function StudentPortal({
             )}
           </div>
         </main>
+        <GmailSetupGuideModal
+          open={showGmailGuideModal}
+          onClose={() => setShowGmailGuideModal(false)}
+        />
       </div>
     );
   }
@@ -8730,7 +8758,21 @@ export function StudentPortal({
                           </div>
                         )}
 
-                        {/* Visual 3-Step Strip */}
+                        {/* Step-by-Step Guide Trigger + Visual 3-Step Strip */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-[#6e6e73]">
+                            Need help enabling 2FA, IMAP, or creating your 16-character App Password?
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowGmailGuideModal(true)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer shadow-xs"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            Step-by-Step Setup Guide &amp; Google Links
+                          </button>
+                        </div>
+
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                           <a
                             href="https://myaccount.google.com/apppasswords"
@@ -9589,11 +9631,20 @@ export function StudentPortal({
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 min-w-0 max-w-full">
                 <div className="min-w-0 max-w-full bento-card rounded-3xl p-6 space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold text-[#1d1d1f]">
                       Real Email Sender (Gmail / SMTP)
                     </h3>
-                    {profile.smtp_verified || profile.google_gmail_connected ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowGmailGuideModal(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[11px] font-bold text-indigo-700 cursor-pointer"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        16-Char Setup Guide
+                      </button>
+                      {profile.smtp_verified || profile.google_gmail_connected ? (
                       <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">
                         {profile.google_gmail_connected ? "Google OAuth Connected" : "Verified"}
                       </span>
@@ -9602,6 +9653,7 @@ export function StudentPortal({
                         Unverified — Test SMTP to send
                       </span>
                     ) : null}
+                    </div>
                   </div>
 
                   {googleOAuthStatus?.configured && (
@@ -11016,6 +11068,11 @@ export function StudentPortal({
           </div>
         </div>
       )}
+
+      <GmailSetupGuideModal
+        open={showGmailGuideModal}
+        onClose={() => setShowGmailGuideModal(false)}
+      />
 
       {/* Live Viral Multi-Colored AI Agent Cursor Swarm Overlay */}
       <AgentSwarmOverlay

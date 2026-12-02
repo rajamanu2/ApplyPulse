@@ -14,6 +14,7 @@ import {
 import { getStudentProfileById } from "@/lib/job-engine";
 import { syncLinkedInProfileForStudent } from "@/lib/linkedin-profile";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
+import { hasWorkingProfessionalSignals } from "@/lib/track-regulation";
 
 export const maxDuration = 60;
 
@@ -134,12 +135,21 @@ export async function POST(request: Request) {
     const yearsNumeric = structured.totalYearsExperience
       ? parseFloat(structured.totalYearsExperience) || 0
       : 0;
-    const isExperiencedResume = yearsNumeric >= 2;
-    const nextTrack: "student_passout" | "working_professional" = isExperiencedResume
-      ? "working_professional"
-      : yearsNumeric === 0 && (structured.cgpa || structured.projects.length > 0)
-        ? "student_passout"
-        : existing?.candidate_track || "student_passout";
+    const isExperiencedResume =
+      yearsNumeric >= 2 ||
+      hasWorkingProfessionalSignals({
+        years_of_experience: structured.totalYearsExperience,
+        current_company: structured.currentCompany,
+        current_designation: structured.currentDesignation,
+        headline: structured.headline,
+        resume_text: extractedText,
+      });
+    const nextTrack: "student_passout" | "working_professional" =
+      existing?.candidate_track === "working_professional" || isExperiencedResume
+        ? "working_professional"
+        : yearsNumeric === 0 && (structured.cgpa || structured.projects.length > 0)
+          ? "student_passout"
+          : existing?.candidate_track || "student_passout";
 
     const nextHeadline =
       structured.headline ||

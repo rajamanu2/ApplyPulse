@@ -5,6 +5,7 @@ import { setSessionCookie } from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 import { extractSkillsFromText } from "@/lib/resume-parser";
+import { hasWorkingProfessionalSignals } from "@/lib/track-regulation";
 
 function formatGradLabelForHeadline(raw: string): string {
   const trimmed = (raw || "").trim();
@@ -126,7 +127,13 @@ export async function POST(request: Request) {
     }
 
     const candidateTrack: "student_passout" | "working_professional" =
-      body.candidate_track === "working_professional"
+      body.candidate_track === "working_professional" ||
+      hasWorkingProfessionalSignals({
+        years_of_experience: body.years_of_experience,
+        current_company: body.current_company,
+        current_designation: body.current_designation,
+        current_ctc: body.current_ctc,
+      })
         ? "working_professional"
         : "student_passout";
 
