@@ -75,12 +75,15 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const profile = getStudentProfileById(user.id);
+  const db = getDb();
+  let profile = getStudentProfileById(user.id);
+  if (!profile) {
+    db.prepare("INSERT OR IGNORE INTO student_profiles (user_id) VALUES (?)").run(user.id);
+    profile = getStudentProfileById(user.id);
+  }
   if (!profile) {
     return NextResponse.json({ error: "Profile not found" }, { status: 404 });
   }
-
-  const db = getDb();
   const extra = readPersonaFieldsFromDb(db, user.id);
 
   const defaultRole =

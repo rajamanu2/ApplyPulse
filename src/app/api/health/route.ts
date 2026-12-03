@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { DATA_DIR, getDb } from "@/lib/db";
 import { getRealtimeStats } from "@/lib/realtime-bus";
 import { getSchedulerTelemetry } from "@/lib/cron";
+import { getRemoteBackendConfig } from "@/lib/remote-vault";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,7 @@ export async function GET() {
       timestamp: new Date().toISOString(),
       authSecretConfigured: Boolean((process.env.AUTH_SECRET || "").trim()),
       diskWritable,
+      remoteDbBackend: getRemoteBackendConfig().kind,
       users,
       totalJobs,
       totalApplications,

@@ -783,86 +783,27 @@ export function StudentPortal({
 
   const initialVaultChecked = useRef(false);
 
+  // Profiles are 100% backend-DB authoritative; purge any legacy browser vault keys.
   useEffect(() => {
     if (typeof window === "undefined" || !user?.email) return;
     try {
       const cleanEmail = user.email.trim().toLowerCase();
-      const v2Key = "apc_vault_v2_" + cleanEmail;
-      const legacyKey = "apc_vault_v1_" + cleanEmail;
-      if (localStorage.getItem(v2Key)) {
-        localStorage.removeItem(legacyKey);
-      }
+      localStorage.removeItem("apc_vault_v2_" + cleanEmail);
+      localStorage.removeItem("apc_vault_v1_" + cleanEmail);
     } catch {
       // Safari Private Mode safety
     }
   }, [user?.email]);
 
   const backupVaultToBrowser = useCallback(async () => {
-    if (typeof window === "undefined" || !user?.email) return;
-    try {
-      const res = await fetch("/api/student/vault-sync", { cache: "no-store" }).catch(() => null);
-      if (!res || !res.ok) return;
-      const data = await res.json().catch(() => null);
-      if (data && data.ok && data.vaultToken) {
-        const cleanEmail = user.email.trim().toLowerCase();
-        const storageKey = "apc_vault_v2_" + cleanEmail;
-        const legacyKey = "apc_vault_v1_" + cleanEmail;
-        try {
-          localStorage.removeItem(legacyKey);
-        } catch {
-          // ignore
-        }
-        let prevVault: { ver?: number; hasResume?: boolean; resumeFilename?: string; resumeLength?: number } = {};
-        try {
-          const raw = localStorage.getItem(storageKey);
-          if (raw) prevVault = JSON.parse(raw);
-        } catch {
-          // ignore
-        }
-        const vaultPayload = {
-          ver: data.ver || Date.now(),
-          verifiedSubmissionsV23: Boolean(data.verifiedSubmissionsV23 ?? true),
-          vaultToken: data.vaultToken,
-          hasResume: Boolean(data.hasResume ?? (profile.resume_filename || prevVault.hasResume)),
-          resumeFilename: data.resumeFilename || profile.resume_filename || prevVault.resumeFilename || "",
-          resumeLength:
-            typeof data.resumeLength === "number"
-              ? data.resumeLength
-              : Math.max((profile.resume_text || "").length, Number(prevVault.resumeLength || 0)),
-          hasSmtp: Boolean(data.hasSmtp ?? profile.has_smtp_pass),
-          smtpUser: String(data.smtpUser || profile.smtp_user || ""),
-          smtpVerified: Boolean(data.smtpVerified ?? profile.smtp_verified),
-          hasGoogleOAuth: Boolean(data.hasGoogleOAuth ?? profile.google_gmail_connected),
-          onboardingCompleted: Boolean(data.onboardingCompleted ?? profile.onboarding_completed),
-          skillsCount:
-            typeof data.skillsCount === "number"
-              ? data.skillsCount
-              : Array.isArray(profile.skills)
-                ? profile.skills.length
-                : 0,
-        };
-        localStorage.setItem(storageKey, JSON.stringify(vaultPayload));
-      }
-    } catch {
-      // Safari Private Mode or storage quota safety
-    }
-  }, [
-    user?.email,
-    profile.resume_filename,
-    profile.resume_text,
-    profile.has_smtp_pass,
-    profile.smtp_user,
-    profile.smtp_verified,
-    profile.google_gmail_connected,
-    profile.onboarding_completed,
-    profile.skills,
-  ]);
+    // No-op: profile, resume, and credentials persist in backend DB rather than browser localStorage.
+  }, []);
 
   const checkAndRestoreVault = useCallback(
     async (
-      currentServerResumeFilename?: string,
-      currentServerResumeText?: string,
-      serverProfileMeta?: {
+      _currentServerResumeFilename?: string,
+      _currentServerResumeText?: string,
+      _serverProfileMeta?: {
         has_smtp_pass?: boolean;
         smtp_user?: string;
         smtp_verified?: boolean;
@@ -871,102 +812,13 @@ export function StudentPortal({
         skills?: unknown[];
       }
     ) => {
-      if (initialVaultChecked.current || typeof window === "undefined" || !user?.email) {
-        return false;
-      }
+      void _currentServerResumeFilename;
+      void _currentServerResumeText;
+      void _serverProfileMeta;
       initialVaultChecked.current = true;
-      try {
-        const cleanEmail = user.email.trim().toLowerCase();
-        const storageKey = "apc_vault_v2_" + cleanEmail;
-        const legacyKey = "apc_vault_v1_" + cleanEmail;
-        const rawV2 = localStorage.getItem(storageKey);
-        const rawLegacy = localStorage.getItem(legacyKey);
-        const raw = rawV2 || rawLegacy;
-        if (rawLegacy) {
-          try {
-            localStorage.removeItem(legacyKey);
-          } catch {
-            // ignore
-          }
-        }
-        if (!raw) return false;
-        const parsed = JSON.parse(raw);
-        const vaultToken = parsed?.vaultToken;
-        if (!vaultToken) return false;
-
-        const serverFilename = currentServerResumeFilename ?? profile.resume_filename;
-        const serverText = currentServerResumeText ?? profile.resume_text ?? "";
-        const vaultHadResume = Boolean(
-          parsed.hasResume ||
-            parsed.resumeFilename ||
-            (typeof parsed.resumeLength === "number" && parsed.resumeLength > 50)
-        );
-        const vaultResumeLen = Number(parsed.resumeLength || 0);
-
-        const serverHasSmtp = Boolean(serverProfileMeta?.has_smtp_pass ?? profile.has_smtp_pass);
-        const serverSmtpUser = String(serverProfileMeta?.smtp_user ?? profile.smtp_user ?? "");
-        const serverSmtpVerified = Boolean(serverProfileMeta?.smtp_verified ?? profile.smtp_verified);
-        const serverHasGoogleOAuth = Boolean(
-          serverProfileMeta?.google_gmail_connected ?? profile.google_gmail_connected
-        );
-        const serverOnboardingCompleted = Boolean(
-          serverProfileMeta?.onboarding_completed ?? profile.onboarding_completed
-        );
-        const serverSkillsCount = Array.isArray(serverProfileMeta?.skills)
-          ? serverProfileMeta.skills.length
-          : Array.isArray(profile.skills)
-            ? profile.skills.length
-            : 0;
-
-        const needsRestore =
-          (!serverFilename && vaultHadResume) ||
-          (serverText.length < 1500 && (vaultResumeLen >= 1500 || vaultHadResume)) ||
-          (Boolean(parsed.hasSmtp) && !serverHasSmtp) ||
-          (Boolean(parsed.smtpVerified) && !serverSmtpVerified) ||
-          (Boolean(parsed.smtpUser) && !serverSmtpUser) ||
-          (Boolean(parsed.hasGoogleOAuth) && !serverHasGoogleOAuth) ||
-          (Boolean(parsed.onboardingCompleted) && !serverOnboardingCompleted) ||
-          (Number(parsed.skillsCount || 0) > 0 && serverSkillsCount === 0);
-
-        if (!needsRestore) {
-          if (!rawV2 && rawLegacy) {
-            void backupVaultToBrowser();
-          }
-          return false;
-        }
-
-        const res = await fetch("/api/student/vault-sync", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ vaultToken }),
-        }).catch(() => null);
-
-        if (res && res.ok) {
-          const syncData = await res.json().catch(() => null);
-          if (syncData && syncData.restored) {
-            void backupVaultToBrowser();
-            notify("⚡ Restored your saved profile, Gmail & resume from backup", "info");
-            return true;
-          }
-        }
-      } catch {
-        // ignore
-      }
       return false;
     },
-    [
-      user?.email,
-      profile.resume_filename,
-      profile.resume_text,
-      profile.has_smtp_pass,
-      profile.smtp_user,
-      profile.smtp_verified,
-      profile.google_gmail_connected,
-      profile.onboarding_completed,
-      profile.skills,
-      notify,
-      backupVaultToBrowser,
-    ]
+    []
   );
 
   const loadData = useCallback(async (forceSyncForms = false) => {
