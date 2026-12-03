@@ -1158,6 +1158,84 @@ function seedInitialData(db: DatabaseSync) {
       ).run(demoPro.id);
     }
   }
+
+  // Ensure full subscriptions for Raja Manohar (rajamanu2@gmail.com) and Puvvala Likhita (puvvalalikhita049@gmail.com)
+  try {
+    const rajaUser = db
+      .prepare("SELECT id FROM users WHERE lower(email) = 'rajamanu2@gmail.com' LIMIT 1")
+      .get() as { id: number } | undefined;
+    if (rajaUser) {
+      db.prepare(
+        `INSERT INTO subscriptions
+          (user_id, plan_id, status, price_inr, job_apply_limit, hr_outreach_limit, started_at, expires_at, auto_renew, payment_method, last_transaction_ref, updated_at)
+         VALUES (?, 'ultimate_2500', 'active', 2500, -1, -1, datetime('now'), datetime('now', '+365 days'), 1, 'Admin Full Access Grant', 'ADMIN-GRANT-RAJA-ULTIMATE', datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET
+           plan_id = 'ultimate_2500',
+           status = 'active',
+           price_inr = 2500,
+           job_apply_limit = -1,
+           hr_outreach_limit = -1,
+           expires_at = datetime('now', '+365 days'),
+           auto_renew = 1,
+           payment_method = 'Admin Full Access Grant',
+           last_transaction_ref = 'ADMIN-GRANT-RAJA-ULTIMATE',
+           updated_at = datetime('now')`
+      ).run(rajaUser.id);
+      db.prepare(
+        "UPDATE student_profiles SET plan_tier = 'ultimate_2500', updated_at = datetime('now') WHERE user_id = ?"
+      ).run(rajaUser.id);
+    }
+
+    let likhitaUser = db
+      .prepare("SELECT id FROM users WHERE lower(email) = 'puvvalalikhita049@gmail.com' LIMIT 1")
+      .get() as { id: number } | undefined;
+    if (!likhitaUser) {
+      const likhitaHash = bcrypt.hashSync("Likhita@2026!", 10);
+      const res = db
+        .prepare(
+          `INSERT OR IGNORE INTO users
+            (email, password_hash, full_name, role, college_branch, graduation_year, center)
+           VALUES ('puvvalalikhita049@gmail.com', ?, 'Puvvala Likhita', 'student', 'Computer Science & Engineering', '2026', 'Remote / Global')`
+        )
+        .run(likhitaHash);
+      if (res.lastInsertRowid) {
+        likhitaUser = { id: Number(res.lastInsertRowid) };
+      } else {
+        likhitaUser = db
+          .prepare("SELECT id FROM users WHERE lower(email) = 'puvvalalikhita049@gmail.com' LIMIT 1")
+          .get() as { id: number } | undefined;
+      }
+    }
+
+    if (likhitaUser) {
+      db.prepare(
+        `INSERT OR IGNORE INTO student_profiles
+          (user_id, headline, candidate_track, plan_tier, onboarding_completed)
+         VALUES (?, 'Puvvala Likhita — Computer Science & Engineering (Class of 2026)', 'student_passout', 'student_full_access', 1)`
+      ).run(likhitaUser.id);
+      db.prepare(
+        "UPDATE student_profiles SET candidate_track = 'student_passout', plan_tier = 'student_full_access', updated_at = datetime('now') WHERE user_id = ?"
+      ).run(likhitaUser.id);
+      db.prepare(
+        `INSERT INTO subscriptions
+          (user_id, plan_id, status, price_inr, job_apply_limit, hr_outreach_limit, started_at, expires_at, auto_renew, payment_method, last_transaction_ref, updated_at)
+         VALUES (?, 'student_full_access', 'active', 0, -1, -1, datetime('now'), datetime('now', '+365 days'), 1, 'Admin Full Access Grant', 'ADMIN-GRANT-LIKHITA-FULL', datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET
+           plan_id = 'student_full_access',
+           status = 'active',
+           price_inr = 0,
+           job_apply_limit = -1,
+           hr_outreach_limit = -1,
+           expires_at = datetime('now', '+365 days'),
+           auto_renew = 1,
+           payment_method = 'Admin Full Access Grant',
+           last_transaction_ref = 'ADMIN-GRANT-LIKHITA-FULL',
+           updated_at = datetime('now')`
+      ).run(likhitaUser.id);
+    }
+  } catch {
+    // Safe fallback during partial migrations
+  }
 }
 
 function seedAaravFullStackPortfolio(_db: DatabaseSync, _studentUserId: number) {

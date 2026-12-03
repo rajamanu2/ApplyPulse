@@ -1014,36 +1014,47 @@ export function applyServerlessStateOverlay(
       }
     }
 
-    // 2. Upsert subscription & payment invoices
+    // 2. Upsert subscription & payment invoices (never downgrade Admin Full Access Grant to free_trial)
     if (payload.subscription) {
       const s = payload.subscription;
-      db.prepare(
-        `INSERT INTO subscriptions
-          (user_id, plan_id, status, price_inr, job_apply_limit, hr_outreach_limit, started_at, expires_at, auto_renew, payment_method, last_transaction_ref, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, datetime('now'))
-         ON CONFLICT(user_id) DO UPDATE SET
-           plan_id = excluded.plan_id,
-           status = excluded.status,
-           price_inr = excluded.price_inr,
-           job_apply_limit = excluded.job_apply_limit,
-           hr_outreach_limit = excluded.hr_outreach_limit,
-           started_at = CASE WHEN excluded.started_at != '' THEN excluded.started_at ELSE subscriptions.started_at END,
-           expires_at = CASE WHEN excluded.expires_at != '' THEN excluded.expires_at ELSE subscriptions.expires_at END,
-           payment_method = excluded.payment_method,
-           last_transaction_ref = excluded.last_transaction_ref,
-           updated_at = datetime('now')`
-      ).run(
-        userId,
-        s.plan_id,
-        s.status,
-        s.price_inr,
-        s.job_apply_limit,
-        s.hr_outreach_limit,
-        s.started_at || new Date().toISOString(),
-        s.expires_at || new Date(Date.now() + 30 * 86400_000).toISOString(),
-        s.payment_method,
-        s.last_transaction_ref
-      );
+      const existingAdminSub = db
+        .prepare(
+          "SELECT plan_id, payment_method FROM subscriptions WHERE user_id = ? LIMIT 1"
+        )
+        .get(userId) as { plan_id?: string; payment_method?: string } | undefined;
+      const isAdminGranted =
+        existingAdminSub?.payment_method === "Admin Full Access Grant" &&
+        (existingAdminSub?.plan_id === "ultimate_2500" ||
+          existingAdminSub?.plan_id === "student_full_access");
+      if (!isAdminGranted || s.plan_id === existingAdminSub?.plan_id) {
+        db.prepare(
+          `INSERT INTO subscriptions
+            (user_id, plan_id, status, price_inr, job_apply_limit, hr_outreach_limit, started_at, expires_at, auto_renew, payment_method, last_transaction_ref, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, datetime('now'))
+           ON CONFLICT(user_id) DO UPDATE SET
+             plan_id = excluded.plan_id,
+             status = excluded.status,
+             price_inr = excluded.price_inr,
+             job_apply_limit = excluded.job_apply_limit,
+             hr_outreach_limit = excluded.hr_outreach_limit,
+             started_at = CASE WHEN excluded.started_at != '' THEN excluded.started_at ELSE subscriptions.started_at END,
+             expires_at = CASE WHEN excluded.expires_at != '' THEN excluded.expires_at ELSE subscriptions.expires_at END,
+             payment_method = excluded.payment_method,
+             last_transaction_ref = excluded.last_transaction_ref,
+             updated_at = datetime('now')`
+        ).run(
+          userId,
+          s.plan_id,
+          s.status,
+          s.price_inr,
+          s.job_apply_limit,
+          s.hr_outreach_limit,
+          s.started_at || new Date().toISOString(),
+          s.expires_at || new Date(Date.now() + 30 * 86400_000).toISOString(),
+          s.payment_method,
+          s.last_transaction_ref
+        );
+      }
     }
 
     if (Array.isArray(payload.payments)) {
