@@ -152,7 +152,7 @@ describe("Tier 4 — Real-World End-to-End Application Journeys (5 scenarios)", 
       };
       assert.equal(boot2.appCounts.submitted, 2);
 
-      // Re-connect OAuth token on cold DB and verify cold-container resume text still attaches a valid PDF on 2nd send
+      // Re-connect OAuth token on cold DB without disk/blob resume -> fails closed with RESUME_REQUIRED (original-file-only policy)
       const db2 = await rt.getDb();
       const restoredUser = db2
         .prepare("SELECT id FROM users WHERE lower(email) = 't4.j1.student@test.local'")
@@ -161,14 +161,10 @@ describe("Tier 4 — Real-World End-to-End Application Journeys (5 scenarios)", 
       const hrSend2 = await rt.withJar(jar, () =>
         sendMod2.POST(rt.jsonRequest("/api/hr-contacts/send", "POST", { contactId: hrContactIds[1] }))
       );
-      assert.equal(hrSend2.status, 200);
-      assert.equal(rt.fetchState.gmailSentRequests.length, 2);
-      assert.ok(
-        rt.fetchState.gmailSentRequests[1].attachments[0].content
-          .subarray(0, 8)
-          .toString("latin1")
-          .startsWith("%PDF-1.4")
-      );
+      const hrSend2Data = (await hrSend2.json()) as Record<string, unknown>;
+      assert.equal(hrSend2.status, 400);
+      assert.equal(hrSend2Data.code, "RESUME_REQUIRED");
+      assert.equal(rt.fetchState.gmailSentRequests.length, 1);
       assertNoRealNetworkCalls(rt);
     } finally {
       rt.cleanup();

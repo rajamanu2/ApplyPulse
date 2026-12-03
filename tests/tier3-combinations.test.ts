@@ -451,7 +451,7 @@ describe("Tier 3 — Cross-Feature Pairwise Combinations (8 tests)", () => {
       assert.equal(r2.status, 200);
       assert.ok(rt.smtp.sentEmails[1].attachments[0].contentBuffer.equals(pdfBytes));
 
-      // 3. Cold container wipe (no disk, no blob) + restore via overlay (preserving resume_filename + resume_text >= 50)
+      // 3. Cold container wipe (no disk, no blob) -> fails closed with RESUME_REQUIRED (original-file-only policy)
       const syncMod = await rt.importMod<typeof import("@/lib/serverless-sync")>("@/lib/serverless-sync");
       await rt.withJar(jar, () => syncMod.saveServerlessStateOverlay(userId));
       rt.wipeForColdRestart();
@@ -469,10 +469,10 @@ describe("Tier 3 — Cross-Feature Pairwise Combinations (8 tests)", () => {
       const r3 = await rt.withJar(jar, () =>
         sendMod2.POST(rt.jsonRequest("/api/hr-contacts/send", "POST", { contactId: hrContactIds[2] }))
       );
-      assert.equal(r3.status, 200);
-      const coldAttachment = rt.smtp.sentEmails[2].attachments[0].contentBuffer;
-      assert.ok(coldAttachment.byteLength > 100);
-      assert.ok(coldAttachment.subarray(0, 8).toString("latin1").startsWith("%PDF-1.4"));
+      const r3Data = (await r3.json()) as Record<string, unknown>;
+      assert.equal(r3.status, 400);
+      assert.equal(r3Data.code, "RESUME_REQUIRED");
+      assert.equal(rt.smtp.sentEmails.length, 2);
       assertNoRealNetworkCalls(rt);
     } finally {
       rt.cleanup();

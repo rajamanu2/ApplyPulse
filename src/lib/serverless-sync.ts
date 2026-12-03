@@ -5,6 +5,7 @@ import { cookies } from "next/headers";
 import { getDb, SUBMITTED_STATUSES_SET, VERIFIED_SUBMITTED_SQL } from "./db";
 import { isCorruptedFieldValue } from "./resume-parser";
 import { classifyJobEmail } from "./imap-reply-sync";
+import { pushUserSnapshotToRemote } from "./remote-vault";
 
 export const OVERLAY_COOKIE_NAME = "apc_state_overlay";
 const DEV_FALLBACK_SECRET = "apc-student-job-portal-dev-secret-change-me";
@@ -844,6 +845,8 @@ export async function saveServerlessStateOverlay(userId: number): Promise<void> 
     } catch {
       // Ignore prune errors
     }
+    // Also persist full snapshot to remote cloud backend (Upstash Redis / Turso) if configured
+    await pushUserSnapshotToRemote(userId);
   } catch {
     // Ignore when called outside mutable Route Handler / Server Action response headers
   }

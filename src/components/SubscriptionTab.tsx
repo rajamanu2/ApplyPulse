@@ -794,35 +794,50 @@ export function SubscriptionTab({
     if (switchingTrack || nextTrack === effectiveTrack) return;
     setSwitchingTrack(true);
     setErrorMsg(null);
-    setApiTrack(nextTrack);
     try {
       // 1. Call checkout/subscription switch_track endpoint if supported by billing-engine
-      await fetch("/api/subscription/checkout", {
+      const checkoutRes = await fetch("/api/subscription/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "switch_track",
           candidateTrack: nextTrack,
         }),
-      }).catch(() => null);
+      });
+      const checkoutData = await checkoutRes.json().catch(() => ({}));
+      if (!checkoutRes.ok) {
+        const msg =
+          checkoutData?.error ||
+          "Could not switch profile track. Verify eligibility or contact admin.";
+        setErrorMsg(msg);
+        return;
+      }
+
+      setApiTrack(nextTrack);
 
       // 2. Notify parent StudentPortal switcher or update student profile directly
       if (onSwitchTrack) {
         await onSwitchTrack(nextTrack);
       } else {
-        await fetch("/api/student/profile", {
+        const profRes = await fetch("/api/student/profile", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ candidate_track: nextTrack }),
-        }).catch(() => null);
+        });
+        if (!profRes.ok) {
+          const profData = await profRes.json().catch(() => ({}));
+          const msg = profData?.error || "Failed to update profile mode";
+          setErrorMsg(msg);
+          return;
+        }
       }
 
       await fetchSubscriptionData(true, nextTrack);
       onSubscriptionChanged?.();
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to switch profile mode"
-      );
+      const msg =
+        err instanceof Error ? err.message : "Failed to switch profile mode";
+      setErrorMsg(msg);
     } finally {
       setSwitchingTrack(false);
     }

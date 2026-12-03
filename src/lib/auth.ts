@@ -6,6 +6,7 @@ import {
   getOverlayCookieNameForEmail,
   OVERLAY_COOKIE_NAME,
 } from "./serverless-sync";
+import { pullUserSnapshotFromRemote } from "./remote-vault";
 
 const COOKIE_NAME = "apc_portal_session";
 const ACCOUNT_VAULT_COOKIE = "apc_account_vault";
@@ -311,6 +312,9 @@ export async function hydrateRegisteredAccountFromVault(email: string): Promise<
     const normalized = (email || "").trim().toLowerCase();
     if (!normalized) return;
 
+    // Pull full user snapshot from remote cloud backend (Upstash/Turso) if configured
+    await pullUserSnapshotFromRemote(normalized);
+
     const db = getDb();
     const exists = db
       .prepare("SELECT id FROM users WHERE lower(email) = ? LIMIT 1")
@@ -352,6 +356,10 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
 
   const verified = verifySessionToken(token);
   if (!verified) return null;
+
+  if (verified.email) {
+    await pullUserSnapshotFromRemote(verified.email);
+  }
 
   const db = getDb();
   let row = verified.email

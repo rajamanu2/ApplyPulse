@@ -92,7 +92,7 @@ export async function GET() {
                 current_company, current_designation, current_ctc, notice_period,
                 onboarding_completed, resume_filename, resume_text, smtp_host, smtp_port,
                 smtp_user, smtp_pass, smtp_verified, plan_tier, linkedin_synced_at,
-                linkedin_profile_json
+                linkedin_profile_json, google_refresh_token, google_gmail_connected
          FROM student_profiles WHERE user_id = ? LIMIT 1`
       )
       .get(user.id) as Record<string, unknown> | undefined;
@@ -179,6 +179,8 @@ export async function GET() {
           center: String(userRow?.center || ""),
           linkedin_synced_at: String(pRow.linkedin_synced_at || ""),
           linkedin_profile_json: String(pRow.linkedin_profile_json || "{}"),
+          google_refresh_token: String(pRow.google_refresh_token || ""),
+          google_gmail_connected: Number(pRow.google_gmail_connected || 0),
         }
       : null;
 
@@ -261,6 +263,13 @@ export async function GET() {
 
     const vaultToken = encodeVaultToken(payload);
     const resumeFilename = String(pRow?.resume_filename || "");
+    let skillsCount = 0;
+    try {
+      const parsedSkills = JSON.parse(String(pRow?.skills_json || "[]"));
+      if (Array.isArray(parsedSkills)) skillsCount = parsedSkills.length;
+    } catch {
+      skillsCount = 0;
+    }
 
     return NextResponse.json({
       ok: true,
@@ -271,6 +280,12 @@ export async function GET() {
       hasResume: Boolean(resumeFilename || fullResume.length > 40),
       resumeFilename,
       resumeLength: fullResume.length,
+      hasSmtp: Boolean(pRow?.smtp_user && pRow?.smtp_pass),
+      smtpUser: String(pRow?.smtp_user || ""),
+      smtpVerified: Boolean(pRow?.smtp_verified),
+      hasGoogleOAuth: Boolean(pRow?.google_gmail_connected),
+      onboardingCompleted: Boolean(pRow?.onboarding_completed),
+      skillsCount,
     });
   } catch (err) {
     return NextResponse.json(
@@ -343,6 +358,8 @@ export async function POST(request: Request) {
              plan_tier = CASE WHEN ? != '' THEN ? ELSE plan_tier END,
              linkedin_profile_json = CASE WHEN ? != '{}' AND ? != '' THEN ? ELSE linkedin_profile_json END,
              linkedin_synced_at = CASE WHEN ? != '' THEN ? ELSE linkedin_synced_at END,
+             google_refresh_token = CASE WHEN ? != '' THEN ? ELSE google_refresh_token END,
+             google_gmail_connected = MAX(google_gmail_connected, ?),
              updated_at = datetime('now')
          WHERE user_id = ?`
       ).run(
@@ -404,6 +421,9 @@ export async function POST(request: Request) {
         payload.linkedinProfileJson || p?.linkedin_profile_json || "{}",
         p?.linkedin_synced_at || "",
         p?.linkedin_synced_at || "",
+        p?.google_refresh_token || "",
+        p?.google_refresh_token || "",
+        p?.google_gmail_connected || 0,
         user.id
       );
 

@@ -359,18 +359,18 @@ describe("Tier 2 — Boundary & Corner Cases (EF1–EF4, 23 tests)", () => {
       assert.equal(wsPadData.code, "RESUME_REQUIRED");
       assert.equal(rt.smtp.sentEmails.length, 0);
 
-      // Now 50 chars + non-empty resume_filename -> succeeds on cold container fallback
+      // Even 50 chars + non-empty resume_filename fails closed when original disk/blob file is missing (original-file-only policy)
       const text50 = "TypeScript React Node.js Engineer Cloud API Devops"; // exact 50 chars
       assert.equal(text50.length, 50);
       db.prepare("UPDATE student_profiles SET resume_text = ? WHERE user_id = ?").run(text50, userId);
 
-      const okRes = await rt.withJar(jar, () =>
+      const noFileRes = await rt.withJar(jar, () =>
         sendMod.POST(rt.jsonRequest("/api/hr-contacts/send", "POST", { contactId: hrContactIds[0] }))
       );
-      assert.equal(okRes.status, 200);
-      assert.equal(rt.smtp.sentEmails.length, 1);
-      const attached = rt.smtp.sentEmails[0].attachments[0].contentBuffer;
-      assert.ok(attached.subarray(0, 8).toString("latin1").startsWith("%PDF-1.4"));
+      const noFileData = (await noFileRes.json()) as Record<string, unknown>;
+      assert.equal(noFileRes.status, 400);
+      assert.equal(noFileData.code, "RESUME_REQUIRED");
+      assert.equal(rt.smtp.sentEmails.length, 0);
       assertNoRealNetworkCalls(rt);
     } finally {
       rt.cleanup();

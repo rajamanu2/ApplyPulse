@@ -726,6 +726,26 @@ export function StudentPortal({
   }, [profile.smtp_verified, profile.has_smtp_pass, profile.google_gmail_connected]);
 
   useEffect(() => {
+    if (profile.onboarding_completed) {
+      setShowOnboarding(false);
+    }
+  }, [profile.onboarding_completed]);
+
+  useEffect(() => {
+    if ((profile.smtp_verified && profile.has_smtp_pass) || profile.google_gmail_connected) {
+      setShowGmailConnectCard(false);
+    }
+  }, [profile.smtp_verified, profile.has_smtp_pass, profile.google_gmail_connected]);
+
+  useEffect(() => {
+    if (profile.smtp_user) {
+      setGmailConnectEmail((prev) =>
+        !prev || prev === user.email ? profile.smtp_user : prev
+      );
+    }
+  }, [profile.smtp_user, user.email]);
+
+  useEffect(() => {
     mainScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, [activeTab]);
 
@@ -750,7 +770,10 @@ export function StudentPortal({
       min_match_score: profile.min_match_score,
       smtp_host: profile.smtp_host || "smtp.gmail.com",
       smtp_port: profile.smtp_port || 587,
-      smtp_user: profile.smtp_user || prev.smtp_user || user.email,
+      smtp_user:
+        profile.smtp_user ||
+        prev.smtp_user ||
+        (user.email && !user.email.endsWith("@apc.edu") ? user.email : ""),
       email_subject_template: profile.email_subject_template,
       email_body_template: profile.email_body_template,
     }));
@@ -806,16 +829,48 @@ export function StudentPortal({
             typeof data.resumeLength === "number"
               ? data.resumeLength
               : Math.max((profile.resume_text || "").length, Number(prevVault.resumeLength || 0)),
+          hasSmtp: Boolean(data.hasSmtp ?? profile.has_smtp_pass),
+          smtpUser: String(data.smtpUser || profile.smtp_user || ""),
+          smtpVerified: Boolean(data.smtpVerified ?? profile.smtp_verified),
+          hasGoogleOAuth: Boolean(data.hasGoogleOAuth ?? profile.google_gmail_connected),
+          onboardingCompleted: Boolean(data.onboardingCompleted ?? profile.onboarding_completed),
+          skillsCount:
+            typeof data.skillsCount === "number"
+              ? data.skillsCount
+              : Array.isArray(profile.skills)
+                ? profile.skills.length
+                : 0,
         };
         localStorage.setItem(storageKey, JSON.stringify(vaultPayload));
       }
     } catch {
       // Safari Private Mode or storage quota safety
     }
-  }, [user?.email, profile.resume_filename, profile.resume_text]);
+  }, [
+    user?.email,
+    profile.resume_filename,
+    profile.resume_text,
+    profile.has_smtp_pass,
+    profile.smtp_user,
+    profile.smtp_verified,
+    profile.google_gmail_connected,
+    profile.onboarding_completed,
+    profile.skills,
+  ]);
 
   const checkAndRestoreVault = useCallback(
-    async (currentServerResumeFilename?: string, currentServerResumeText?: string) => {
+    async (
+      currentServerResumeFilename?: string,
+      currentServerResumeText?: string,
+      serverProfileMeta?: {
+        has_smtp_pass?: boolean;
+        smtp_user?: string;
+        smtp_verified?: boolean;
+        google_gmail_connected?: boolean;
+        onboarding_completed?: boolean;
+        skills?: unknown[];
+      }
+    ) => {
       if (initialVaultChecked.current || typeof window === "undefined" || !user?.email) {
         return false;
       }
@@ -848,9 +903,30 @@ export function StudentPortal({
         );
         const vaultResumeLen = Number(parsed.resumeLength || 0);
 
+        const serverHasSmtp = Boolean(serverProfileMeta?.has_smtp_pass ?? profile.has_smtp_pass);
+        const serverSmtpUser = String(serverProfileMeta?.smtp_user ?? profile.smtp_user ?? "");
+        const serverSmtpVerified = Boolean(serverProfileMeta?.smtp_verified ?? profile.smtp_verified);
+        const serverHasGoogleOAuth = Boolean(
+          serverProfileMeta?.google_gmail_connected ?? profile.google_gmail_connected
+        );
+        const serverOnboardingCompleted = Boolean(
+          serverProfileMeta?.onboarding_completed ?? profile.onboarding_completed
+        );
+        const serverSkillsCount = Array.isArray(serverProfileMeta?.skills)
+          ? serverProfileMeta.skills.length
+          : Array.isArray(profile.skills)
+            ? profile.skills.length
+            : 0;
+
         const needsRestore =
           (!serverFilename && vaultHadResume) ||
-          (serverText.length < 1500 && (vaultResumeLen >= 1500 || vaultHadResume));
+          (serverText.length < 1500 && (vaultResumeLen >= 1500 || vaultHadResume)) ||
+          (Boolean(parsed.hasSmtp) && !serverHasSmtp) ||
+          (Boolean(parsed.smtpVerified) && !serverSmtpVerified) ||
+          (Boolean(parsed.smtpUser) && !serverSmtpUser) ||
+          (Boolean(parsed.hasGoogleOAuth) && !serverHasGoogleOAuth) ||
+          (Boolean(parsed.onboardingCompleted) && !serverOnboardingCompleted) ||
+          (Number(parsed.skillsCount || 0) > 0 && serverSkillsCount === 0);
 
         if (!needsRestore) {
           if (!rawV2 && rawLegacy) {
@@ -869,7 +945,7 @@ export function StudentPortal({
           const syncData = await res.json().catch(() => null);
           if (syncData && syncData.restored) {
             void backupVaultToBrowser();
-            notify("⚡ Restored your 16KB profile vault from browser backup", "info");
+            notify("⚡ Restored your saved profile, Gmail & resume from backup", "info");
             return true;
           }
         }
@@ -878,7 +954,19 @@ export function StudentPortal({
       }
       return false;
     },
-    [user?.email, profile.resume_filename, profile.resume_text, notify, backupVaultToBrowser]
+    [
+      user?.email,
+      profile.resume_filename,
+      profile.resume_text,
+      profile.has_smtp_pass,
+      profile.smtp_user,
+      profile.smtp_verified,
+      profile.google_gmail_connected,
+      profile.onboarding_completed,
+      profile.skills,
+      notify,
+      backupVaultToBrowser,
+    ]
   );
 
   const loadData = useCallback(async (forceSyncForms = false) => {
@@ -1073,7 +1161,14 @@ export function StudentPortal({
           const prof = (boot.profilePayload?.profile || boot.profilePayload) as Record<string, unknown> | undefined;
           const serverResumeFilename = typeof prof?.resume_filename === "string" ? prof.resume_filename : "";
           const serverResumeText = typeof prof?.resume_text === "string" ? prof.resume_text : "";
-          const restored = await checkAndRestoreVault(serverResumeFilename, serverResumeText);
+          const restored = await checkAndRestoreVault(serverResumeFilename, serverResumeText, {
+            has_smtp_pass: Boolean(prof?.has_smtp_pass),
+            smtp_user: typeof prof?.smtp_user === "string" ? prof.smtp_user : "",
+            smtp_verified: Boolean(prof?.smtp_verified),
+            google_gmail_connected: Boolean(prof?.google_gmail_connected),
+            onboarding_completed: Boolean(prof?.onboarding_completed),
+            skills: Array.isArray(prof?.skills) ? prof.skills : [],
+          });
           if (restored) {
             await onRefreshSession().catch(() => null);
             const freshBootRes = await fetch("/api/student/bootstrap", { cache: "no-store" }).catch(() => null);
@@ -3693,7 +3788,7 @@ export function StudentPortal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "regenerate_all_applications" }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         await loadData();
         if (previewApp) {
@@ -3708,6 +3803,11 @@ export function StudentPortal({
       } else {
         notify(data.error || "Could not upgrade saved cover letters", "error");
       }
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Network error upgrading cover letters",
+        "error"
+      );
     } finally {
       setUpgradingAllCovers(false);
     }
@@ -3784,6 +3884,40 @@ export function StudentPortal({
   useEffect(() => {
     setActiveJobId(null);
   }, [resumeSkillsKey]);
+
+  const anyPortalModalOpen = Boolean(
+    selectedContact ||
+      trackApp ||
+      showLogEmailModal ||
+      showLinkedInSyncModal ||
+      previewApp ||
+      cockpitItem ||
+      confirmingExternalApp
+  );
+  useEffect(() => {
+    if (!anyPortalModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (confirmingExternalApp) setConfirmingExternalApp(null);
+      else if (cockpitItem) setCockpitItem(null);
+      else if (previewApp) setPreviewApp(null);
+      else if (showLinkedInSyncModal) setShowLinkedInSyncModal(false);
+      else if (showLogEmailModal) setShowLogEmailModal(false);
+      else if (trackApp) setTrackApp(null);
+      else if (selectedContact) setSelectedContact(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    anyPortalModalOpen,
+    confirmingExternalApp,
+    cockpitItem,
+    previewApp,
+    showLinkedInSyncModal,
+    showLogEmailModal,
+    trackApp,
+    selectedContact,
+  ]);
 
   // ONBOARDING WIZARD (Apple / Stripe Editorial Style)
   if (showOnboarding) {
@@ -7889,16 +8023,18 @@ export function StudentPortal({
                       ? "Sending Batch..."
                       : `⚡ Auto-Apply Next ${Math.min(25, unappliedHrCount || contacts.length)} HR Contacts (25/batch)`}
                   </button>
-                  <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full btn-editorial text-xs font-semibold cursor-pointer mb-0">
-                    <FileSpreadsheet className="w-4 h-4" />
-                    {uploadingExcel ? "Importing..." : "Import HR Excel (.xlsx)"}
-                    <input
-                      type="file"
-                      accept=".xlsx,.xls,.csv"
-                      className="hidden"
-                      onChange={handleExcelUpload}
-                    />
-                  </label>
+                  {user.role === "admin" && (
+                    <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full btn-editorial text-xs font-semibold cursor-pointer mb-0">
+                      <FileSpreadsheet className="w-4 h-4" />
+                      {uploadingExcel ? "Importing..." : "Import HR Excel (.xlsx)"}
+                      <input
+                        type="file"
+                        accept=".xlsx,.xls,.csv"
+                        className="hidden"
+                        onChange={handleExcelUpload}
+                      />
+                    </label>
+                  )}
                 </div>
               </div>
 
@@ -8875,14 +9011,27 @@ export function StudentPortal({
                             <span className="text-[11px] text-[#6e6e73]">
                               🔒 Spaces &amp; dashes are stripped automatically · Credentials encrypted at rest
                             </span>
-                            <button
-                              type="submit"
-                              disabled={connectingLiveGmail}
-                              className="inline-flex items-center justify-center gap-1.5 px-6 py-2.5 rounded-full btn-indigo text-xs font-bold cursor-pointer disabled:opacity-60 shadow-2xs shrink-0"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              {connectingLiveGmail ? "Verifying & Syncing Gmail..." : "Connect & Sync My Gmail"}
-                            </button>
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {profile.has_smtp_pass && profile.smtp_user && !gmailConnectAppPass.trim() && (
+                                <button
+                                  type="button"
+                                  disabled={testingSmtp || connectingLiveGmail}
+                                  onClick={handleTestSmtp}
+                                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 shadow-2xs"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  {testingSmtp ? "Verifying..." : `Use Saved (${profile.smtp_user})`}
+                                </button>
+                              )}
+                              <button
+                                type="submit"
+                                disabled={connectingLiveGmail}
+                                className="inline-flex items-center justify-center gap-1.5 px-6 py-2.5 rounded-full btn-indigo text-xs font-bold cursor-pointer disabled:opacity-60 shadow-2xs shrink-0"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                {connectingLiveGmail ? "Verifying & Syncing Gmail..." : "Connect & Sync My Gmail"}
+                              </button>
+                            </div>
                           </div>
                         </form>
                       </div>
@@ -9148,11 +9297,16 @@ export function StudentPortal({
                             onClick={() => {
                               setSelectedInboxId(msg.id);
                               if (msg.is_unread) {
+                                setInboxMessages((prev) =>
+                                  prev.map((m) =>
+                                    m.id === msg.id ? { ...m, is_unread: false } : m
+                                  )
+                                );
                                 fetch("/api/student/inbox", {
                                   method: "POST",
                                   headers: { "Content-Type": "application/json" },
                                   body: JSON.stringify({ action: "mark_read", id: msg.id }),
-                                });
+                                }).catch(() => {});
                               }
                             }}
                             className={`w-full text-left rounded-2xl p-4 transition cursor-pointer border space-y-1.5 ${
@@ -9554,6 +9708,7 @@ export function StudentPortal({
                         ? `${trimmedYears} (${personaForm.current_designation.trim()})`
                         : trimmedYears
                       : formState.experience_level || profile.experience_level;
+                const enteredNewSmtpPass = Boolean(formState.smtp_pass && formState.smtp_pass.trim());
                 saveProfilePatch(
                   {
                     ...formState,
@@ -9571,7 +9726,20 @@ export function StudentPortal({
                   },
                   false,
                   true
-                );
+                ).then(async (savedOk) => {
+                  if (savedOk && enteredNewSmtpPass && formState.smtp_user.trim()) {
+                    const testRes = await fetch("/api/student/smtp-test", { method: "POST" }).catch(
+                      () => null
+                    );
+                    if (testRes && testRes.ok) {
+                      setFormState((s) => ({ ...s, smtp_pass: "" }));
+                      await onRefreshSession();
+                      await loadData(true);
+                      void backupVaultToBrowser();
+                      notify("✅ Gmail App Password saved & verified!", "success");
+                    }
+                  }
+                });
               }}
               className="w-full max-w-full min-w-0 space-y-6"
             >
@@ -10079,8 +10247,14 @@ export function StudentPortal({
 
       {/* MODAL: Direct HR Email Composer */}
       {selectedContact && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bento-card rounded-[28px] max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSelectedContact(null)}
+        >
+          <div
+            className="bento-card rounded-[28px] max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -10248,10 +10422,14 @@ export function StudentPortal({
 
       {/* MODAL: Log HR Reply / Interview / Placed */}
       {trackApp && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setTrackApp(null)}
+        >
           <form
             onSubmit={handleSaveTrackUpdate}
             className="bento-card rounded-[28px] max-w-lg w-full p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between">
               <div>
@@ -10395,10 +10573,14 @@ export function StudentPortal({
 
       {/* MODAL: Paste / Log HR Email or Interview Directly Into Inbox & Tracker */}
       {showLogEmailModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowLogEmailModal(false)}
+        >
           <form
             onSubmit={handleSaveLoggedEmail}
             className="bento-card rounded-[28px] max-w-xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between">
               <div>
@@ -10584,8 +10766,14 @@ export function StudentPortal({
 
       {/* MODAL: Sync & Enrich LinkedIn Profile Data */}
       {showLinkedInSyncModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bento-card rounded-[28px] max-w-xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowLinkedInSyncModal(false)}
+        >
+          <div
+            className="bento-card rounded-[28px] max-w-xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start justify-between">
               <div>
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase text-[#0a66c2]">
@@ -10713,8 +10901,14 @@ export function StudentPortal({
 
       {/* MODAL: Preview & Upgrade Saved Application Cover Letter */}
       {previewApp && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bento-card rounded-[28px] max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewApp(null)}
+        >
+          <div
+            className="bento-card rounded-[28px] max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase text-indigo-600">
@@ -10827,8 +11021,14 @@ export function StudentPortal({
       )}
       {/* MODAL: In-App Swarm External-Apply Cockpit (Zero-Extension Guided Flow + Docked Window) */}
       {cockpitItem && (
-        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bento-card rounded-[28px] max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setCockpitItem(null)}
+        >
+          <div
+            className="bento-card rounded-[28px] max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="p-5 sm:p-6 border-b border-black/5 flex items-start justify-between gap-3 bg-gradient-to-r from-indigo-50/70 via-white to-emerald-50/50">
               <div className="min-w-0">
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
@@ -11017,8 +11217,14 @@ export function StudentPortal({
 
       {/* MODAL: Confirm External Website Submission */}
       {confirmingExternalApp && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bento-card rounded-[28px] max-w-md w-full p-6 space-y-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setConfirmingExternalApp(null)}
+        >
+          <div
+            className="bento-card rounded-[28px] max-w-md w-full p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700">

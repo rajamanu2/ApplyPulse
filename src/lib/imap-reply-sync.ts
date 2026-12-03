@@ -803,6 +803,12 @@ const NON_HR_SECURITY_OTP_RE =
 const NON_HR_OUTBOUND_ECHO_RE =
   /^\s*(?:application\s+for\s+.+\s+at\s+.+|re:\s*application\s+for\s+.+\s+at\s+.+)\s*(?:—|-|\|)\s*/i;
 
+// 2c. SMTP / Office 365 / Gmail Non-Delivery Reports (NDR / Bounce messages)
+const NON_HR_BOUNCE_SENDER_RE =
+  /^(?:mailer-daemon|postmaster|bounces?|bounce[-_+].*|microsoftexchange[0-9a-f]{16,})$/i;
+const NON_HR_BOUNCE_NDR_RE =
+  /\b(undeliverable:|delivery\s+status\s+notification\s*\(failure\)|mail\s+delivery\s+failed|non-?delivery\s+report|550[\s-]+5\.1\.1|550\s+5\.1\.1\s+user\s+unknown|user\s+unknown|unknown\s+to\s+address|wasn't\s+found\s+at|couldn't\s+be\s+forwarded|address\s+not\s+found|recipient\s+address\s+rejected|message\s+not\s+delivered)\b/i;
+
 // 3. EdTech, bootcamps, courses, webinars, workshops, upskilling marketing
 const NON_HR_EDTECH_BOOTCAMP_RE =
   /\b(job\s+bootcamp|coding\s+bootcamp|data\s+(science|analytics)\s+bootcamp|full\s*-?\s*stack\s+bootcamp|coding\s+ninjas|newton\s+school|masai\s+school|scaler\s+academy|great\s+learning|simplilearn|upgrad|pw\s*skills|nxt\s*wave|alma\s*better|bosscoder|acciojob|preplaced|upskill|masterclass|free\s+webinar|live\s+webinar|register\s+for\s+(the\s+)?(webinar|workshop|masterclass)|workshop\s+on|enroll\s+now|enrol\s+now|confirm\s+your\s+(seat|spot|registration)|confirm\s+your\s+application\s+to\s+learn|scholarship\s+test|batch\s+starts|limited\s+seats|certification\s+program|pg\s+program|post\s+graduate\s+program|career\s+camp|placement\s+guarantee\s+(course|program)|book\s+a\s+free\s+(demo|session|class|counselling|counseling)|early\s+bird\s+discount|flat\s+\d+%\s+off|course\s+curriculum|download\s+brochure|learn\s+how\s+.{3,60}\s+becomes)\b/i;
@@ -864,6 +870,10 @@ export function isExcludedEmailEnvelope(
   // Always hard-exclude outbound application echoes ("Application for X at Y — Candidate Name")
   if (NON_HR_OUTBOUND_ECHO_RE.test(subject || "")) {
     return { excluded: true, reason: "outbound_application_echo" };
+  }
+  // Always hard-exclude SMTP / Office 365 / Gmail bounce & non-delivery reports
+  if (NON_HR_BOUNCE_SENDER_RE.test(localPart) || NON_HR_BOUNCE_NDR_RE.test(headerText)) {
+    return { excluded: true, reason: "delivery_bounce_ndr" };
   }
   // Always hard-exclude EdTech / bootcamp / webinar / course marketing
   if (NON_HR_EDTECH_BOOTCAMP_RE.test(headerText)) {
@@ -931,6 +941,16 @@ export function classifyJobEmail(
       isJobRelated: false,
       excluded: true,
       exclusionReason: envCheck.reason,
+      category: "application_update",
+      hasGenuineInterviewSignal: false,
+    };
+  }
+
+  if (NON_HR_BOUNCE_NDR_RE.test(combined)) {
+    return {
+      isJobRelated: false,
+      excluded: true,
+      exclusionReason: "delivery_bounce_ndr",
       category: "application_update",
       hasGenuineInterviewSignal: false,
     };

@@ -1081,7 +1081,7 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
               <button
                 type="button"
                 onClick={() =>
-                  setMode(mode === "register" ? "login" : "register")
+                  setMode(mode === "login" ? "register" : "login")
                 }
                 className="font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
               >
