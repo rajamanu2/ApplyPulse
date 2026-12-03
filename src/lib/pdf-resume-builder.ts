@@ -541,29 +541,10 @@ export function resolveRequiredResumeAttachment(
     };
   }
 
-  const hasFilename = Boolean(profile?.resume_filename && profile.resume_filename.trim().length > 0);
-  const hasResumeText = Boolean(profile?.resume_text && profile.resume_text.trim().length >= 50);
-  if (hasFilename && hasResumeText) {
-    const bytes = synthesizeCandidateResumePdf(profile, fallbackUser);
-    if (bytes.byteLength > 0) {
-      const filename = normalizePdfFilename(
-        profile?.resume_filename,
-        profile?.full_name || fallbackUser?.full_name || "Candidate"
-      );
-      return {
-        ok: true,
-        bytes,
-        content: bytes,
-        filename,
-        contentType: "application/pdf",
-        source: "vault_text",
-      };
-    }
-  }
-
   return {
     ok: false,
-    error: "No uploaded resume found. Please upload your resume (PDF/DOCX) before sending applications.",
+    error:
+      "Original uploaded resume file not found. Please upload your resume (PDF/DOCX) before sending applications.",
   };
 }
 

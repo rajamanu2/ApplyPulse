@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { getStudentProfileById } from "@/lib/job-engine";
+import { generateTailoredCoverLetter } from "@/lib/cover-letter-engine";
 import { sendHrEmail } from "@/lib/email-service";
-import { resolveCandidateResumeAttachment } from "@/lib/pdf-resume-builder";
+import { resolveRequiredResumeAttachment } from "@/lib/pdf-resume-builder";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 
 export const maxDuration = 60;
@@ -19,19 +20,30 @@ export async function POST() {
     return NextResponse.json({ error: "Profile not found" }, { status: 404 });
   }
 
-  const resumeAttachment = resolveCandidateResumeAttachment(user.id, profile, user);
+  const resumeRes = resolveRequiredResumeAttachment(user.id, profile, user);
+  if (!resumeRes.ok) {
+    return NextResponse.json({ error: resumeRes.error, code: "RESUME_REQUIRED" }, { status: 400 });
+  }
+
+  const sampleRole = profile.target_roles?.[0] || profile.current_designation || "Software Engineer";
+  const generated = generateTailoredCoverLetter(profile, {
+    company: "ApplyPulse Partner Hiring Team",
+    roleTitle: sampleRole,
+    location: "India / Remote",
+    channel: "hr_email",
+  });
 
   try {
     const res = await sendHrEmail({
       to: profile.smtp_user || profile.email,
-      subject: `Verified! Your ApplyPulse Auto-Apply Email is Ready (${profile.full_name})`,
-      body: `Hi ${profile.full_name},\n\nThis is a real test email from your ApplyPulse Student Job Portal.\nYour email delivery is verified and ready to send real Direct HR applications with your resume attached.\n\nBest,\nApplyPulse`,
+      subject: `[Test Preview] ${generated.subject}`,
+      body: generated.body,
       replyTo: profile.email,
-      studentName: profile.full_name,
-      resumePath: profile.resume_path,
-      resumeFilename: resumeAttachment.filename || profile.resume_filename,
-      resumeBuffer: resumeAttachment.bytes,
-      resumeContentType: resumeAttachment.contentType,
+      studentName: profile.linkedin_profile?.fullName?.trim() || profile.full_name,
+      resumePath: resumeRes.source === "disk" ? resumeRes.path : undefined,
+      resumeFilename: resumeRes.filename,
+      resumeBuffer: resumeRes.bytes,
+      resumeContentType: resumeRes.contentType,
       studentSmtp: {
         host: profile.smtp_host,
         port: profile.smtp_port,
@@ -39,7 +51,7 @@ export async function POST() {
         pass: profile.smtp_pass,
       },
       googleOAuthUserId: profile.google_gmail_connected ? user.id : undefined,
-      requireAttachment: false,
+      requireAttachment: true,
     });
 
     if (!res.success) {

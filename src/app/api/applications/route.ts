@@ -19,6 +19,8 @@ import {
 } from "@/lib/cover-letter-engine";
 import { inferJobCategory } from "@/lib/rn-centers";
 import { cleanupFalsePositiveGmailData } from "@/lib/imap-reply-sync";
+import { sendHrEmail } from "@/lib/email-service";
+import { resolveRequiredResumeAttachment } from "@/lib/pdf-resume-builder";
 import { publishRealtimeEvent } from "@/lib/realtime-bus";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 import { checkQuotaForStudent } from "@/lib/subscriptions";
@@ -232,7 +234,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
 
-    const profile = getStudentProfileById(user.id);
+    const profile = getStudentProfileById(user.id, true);
     if (!profile) {
       return NextResponse.json({ error: "Profile not found" }, { status: 404 });
     }
@@ -350,6 +352,69 @@ export async function POST(request: Request) {
     }
 
     const category = inferJobCategory(job.title, job.company);
+
+    // If applying directly and a recruiter email is available + email is connected, send the original resume to HR
+    let resolvedRecipientEmail = job.hr_email;
+    if (status === "applied" && verifiedSubmission === 1) {
+      let hrEmail =
+        job.hr_email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(job.hr_email.trim())
+          ? job.hr_email.trim()
+          : "";
+      if (!hrEmail) {
+        const companyKey = job.company.toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (companyKey) {
+          const hrContacts = db
+            .prepare("SELECT company, primary_email FROM hr_contacts WHERE primary_email != ''")
+            .all() as Array<{ company?: string; primary_email?: string }>;
+          const matchedHr = hrContacts.find(
+            (c) =>
+              String(c.company || "")
+                .toLowerCase()
+                .replace(/[^a-z0-9]/g, "") === companyKey &&
+              /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(c.primary_email || "").trim())
+          );
+          if (matchedHr?.primary_email) {
+            hrEmail = matchedHr.primary_email.trim();
+          }
+        }
+      }
+
+      const emailConnected = Boolean(
+        (profile.smtp_verified && profile.smtp_user && profile.smtp_pass) ||
+          profile.google_gmail_connected
+      );
+      if (hrEmail && emailConnected) {
+        const resumeRes = resolveRequiredResumeAttachment(user.id, profile, user);
+        if (resumeRes.ok) {
+          const mailRes = await sendHrEmail({
+            to: hrEmail,
+            subject,
+            body: coverLetter,
+            replyTo: profile.email,
+            studentName: profile.linkedin_profile?.fullName?.trim() || profile.full_name,
+            resumePath: resumeRes.source === "disk" ? resumeRes.path : undefined,
+            resumeFilename: resumeRes.filename,
+            resumeBuffer: resumeRes.bytes,
+            resumeContentType: resumeRes.contentType,
+            studentSmtp:
+              profile.smtp_verified && profile.smtp_user && profile.smtp_pass
+                ? {
+                    host: profile.smtp_host,
+                    port: profile.smtp_port,
+                    user: profile.smtp_user,
+                    pass: profile.smtp_pass,
+                  }
+                : undefined,
+            googleOAuthUserId: profile.google_gmail_connected ? user.id : undefined,
+            requireAttachment: true,
+          });
+          if (mailRes.success) {
+            resolvedRecipientEmail = hrEmail;
+            deliveryNote = mailRes.info;
+          }
+        }
+      }
+    }
 
     const existing = db
       .prepare(
@@ -491,7 +556,7 @@ export async function POST(request: Request) {
         externalConfirmedAt,
         openedAt,
         job.apply_url,
-        job.hr_email,
+        resolvedRecipientEmail,
         deliveryNote,
         category
       );
