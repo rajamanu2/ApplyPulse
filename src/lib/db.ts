@@ -1211,25 +1211,25 @@ function seedInitialData(db: DatabaseSync) {
       db.prepare(
         `INSERT OR IGNORE INTO student_profiles
           (user_id, headline, candidate_track, plan_tier, onboarding_completed)
-         VALUES (?, 'Puvvala Likhita — Computer Science & Engineering (Class of 2026)', 'student_passout', 'student_full_access', 1)`
+         VALUES (?, 'Salesforce Developer | REST API · Azure DevOps · Git', 'working_professional', 'ultimate_2500', 1)`
       ).run(likhitaUser.id);
       db.prepare(
-        "UPDATE student_profiles SET candidate_track = 'student_passout', plan_tier = 'student_full_access', updated_at = datetime('now') WHERE user_id = ?"
+        "UPDATE student_profiles SET candidate_track = 'working_professional', plan_tier = 'ultimate_2500', updated_at = datetime('now') WHERE user_id = ?"
       ).run(likhitaUser.id);
       db.prepare(
         `INSERT INTO subscriptions
           (user_id, plan_id, status, price_inr, job_apply_limit, hr_outreach_limit, started_at, expires_at, auto_renew, payment_method, last_transaction_ref, updated_at)
-         VALUES (?, 'student_full_access', 'active', 0, -1, -1, datetime('now'), datetime('now', '+365 days'), 1, 'Admin Full Access Grant', 'ADMIN-GRANT-LIKHITA-FULL', datetime('now'))
+         VALUES (?, 'ultimate_2500', 'active', 2500, -1, -1, datetime('now'), datetime('now', '+365 days'), 1, 'Admin Full Access Grant', 'ADMIN-GRANT-LIKHITA-ULTIMATE', datetime('now'))
          ON CONFLICT(user_id) DO UPDATE SET
-           plan_id = 'student_full_access',
+           plan_id = 'ultimate_2500',
            status = 'active',
-           price_inr = 0,
+           price_inr = 2500,
            job_apply_limit = -1,
            hr_outreach_limit = -1,
            expires_at = datetime('now', '+365 days'),
            auto_renew = 1,
            payment_method = 'Admin Full Access Grant',
-           last_transaction_ref = 'ADMIN-GRANT-LIKHITA-FULL',
+           last_transaction_ref = 'ADMIN-GRANT-LIKHITA-ULTIMATE',
            updated_at = datetime('now')`
       ).run(likhitaUser.id);
     }
