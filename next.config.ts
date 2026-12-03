@@ -46,7 +46,7 @@ const nextConfig: NextConfig = {
               type: "header",
               key: "user-agent",
               value:
-                "(?i).*(httrack|cyotek|webcopier|sitesucker|teleport|offline\\s*explorer|webstripper|websucker|\\bwget\\b|\\bcurl/|libwww-perl|python-requests|python-urllib|aiohttp|httpx|scrapy|go-http-client|\\baxios/|node-fetch|\\bundici\\b|playwright|puppeteer|headlesschrome|phantomjs|selenium|nikto|sqlmap|\\bnmap\\b|masscan|dirbuster|gobuster|feroxbuster|wpscan|nuclei|zgrab|ia_archiver|archive\\.org_bot|ccbot|gptbot|bytespider).*",
+                ".*(HTTrack|httrack|Cyotek|WebCopier|SiteSucker|Teleport|Offline Explorer|WebStripper|WebSucker|wget|Wget|curl/|libwww-perl|python-requests|python-urllib|aiohttp|httpx|Scrapy|scrapy|Go-http-client|axios/|node-fetch|nikto|sqlmap|masscan|dirbuster|gobuster|feroxbuster|wpscan|nuclei|zgrab|ia_archiver|CCBot|GPTBot|Bytespider).*",
             },
           ],
           missing: [
