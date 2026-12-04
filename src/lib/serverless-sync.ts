@@ -17,7 +17,7 @@ export function getAuthSigningSecret(): string {
     process.env.NODE_ENV === "production" &&
     process.env.NEXT_PHASE !== "phase-production-build"
   ) {
-    console.warn("[Auth] AUTH_SECRET is not set in production; using fallback signing secret.");
+    throw new Error("[Auth] AUTH_SECRET environment variable must be set in production.");
   }
   return DEV_FALLBACK_SECRET;
 }
@@ -485,7 +485,10 @@ export function decodeOverlayPayload(token: string): ServerlessOverlayPayload | 
 
   const compressed = token.slice(0, dotIdx);
   const sig = token.slice(dotIdx + 1);
-  if (signOverlay(compressed) !== sig) return null;
+  const expectedSig = signOverlay(compressed);
+  const bufA = Buffer.from(expectedSig, "utf8");
+  const bufB = Buffer.from(sig, "utf8");
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) return null;
 
   try {
     const inflated = zlib.inflateRawSync(Buffer.from(compressed, "base64url")).toString("utf8");
@@ -566,6 +569,16 @@ function isValidJsonObjectString(raw: unknown): boolean {
 
 export async function saveServerlessStateOverlay(userId: number): Promise<void> {
   try {
+    const isServerlessRuntime = Boolean(
+      process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+    );
+    if (process.env.NODE_ENV === "production" && !isServerlessRuntime) {
+      // Persistent-disk production servers (Hostinger/VPS/Docker) keep full state in SQLite;
+      // skip emitting large overlay cookies that can exceed reverse-proxy (LiteSpeed) 8KB header limits.
+      await pushUserSnapshotToRemote(userId);
+      return;
+    }
+
     const db = getDb();
     const userRow = db
       .prepare(
@@ -674,7 +687,7 @@ export async function saveServerlessStateOverlay(userId: number): Promise<void> 
                   ? Number(pRow.smtp_port)
                   : undefined,
             smtp_user: String(pRow.smtp_user || ""),
-            smtp_pass: String(pRow.smtp_pass || ""),
+            smtp_pass: "",
             smtp_verified: Number(pRow.smtp_verified || 0),
             plan_tier: String(pRow.plan_tier || "free_trial"),
             linkedin_url: String(userRow?.linkedin_url || ""),
@@ -693,7 +706,7 @@ export async function saveServerlessStateOverlay(userId: number): Promise<void> 
               pRow.linkedin_profile_json,
               resumeLimit >= 400 ? 1100 : 0
             ),
-            google_refresh_token: String(pRow.google_refresh_token || ""),
+            google_refresh_token: "",
             google_gmail_connected: Number(pRow.google_gmail_connected || 0),
           }
         : null,

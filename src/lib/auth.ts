@@ -16,7 +16,7 @@ function getAuthSecret(): string {
   const secret = (process.env.AUTH_SECRET || "").trim();
   if (secret) return secret;
   if (process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build") {
-    console.warn("[Auth] AUTH_SECRET is not set in production; using fallback session secret.");
+    throw new Error("[Auth] AUTH_SECRET environment variable must be set in production.");
   }
   return DEV_FALLBACK_SECRET;
 }
@@ -41,7 +41,6 @@ interface AccountVaultEntry {
   email: string;
   full_name: string;
   role: string;
-  password_hash: string;
   phone: string;
   college_branch: string;
   graduation_year: string;
@@ -58,7 +57,6 @@ interface SessionTokenClaims {
   exp: number;
   email?: string;
   full_name?: string;
-  password_hash?: string;
   phone?: string;
   college_branch?: string;
   graduation_year?: string;
@@ -204,7 +202,6 @@ export function createSessionToken(
   if (userSnapshot) {
     if (userSnapshot.email) claims.email = String(userSnapshot.email);
     if (userSnapshot.full_name) claims.full_name = String(userSnapshot.full_name);
-    if (userSnapshot.password_hash) claims.password_hash = String(userSnapshot.password_hash);
     if (userSnapshot.phone !== undefined) claims.phone = String(userSnapshot.phone || "");
     if (userSnapshot.college_branch !== undefined) {
       claims.college_branch = String(userSnapshot.college_branch || "");
@@ -278,7 +275,14 @@ export async function setSessionCookie(
 
   // Also persist 30-day signed account vault cookie (NOT cleared on logout)
   // so newly registered accounts can sign out and sign back in across cold Vercel containers.
-  if (snapshot?.email && snapshot?.password_hash) {
+  // Skip on persistent-disk production servers (Hostinger/VPS/Docker) to keep Set-Cookie headers compact.
+  const isServerlessRuntime = Boolean(
+    process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+  );
+  const shouldWriteAccountVault = !(
+    process.env.NODE_ENV === "production" && !isServerlessRuntime
+  );
+  if (shouldWriteAccountVault && snapshot?.email) {
     try {
       const existingVault =
         decodeSignedJson<AccountVaultEntry[] | AccountVaultEntry>(
@@ -293,7 +297,6 @@ export async function setSessionCookie(
         email: String(snapshot.email).trim().toLowerCase(),
         full_name: String(snapshot.full_name || ""),
         role: String(snapshot.role || role || "student"),
-        password_hash: String(snapshot.password_hash),
         phone: String(snapshot.phone || ""),
         college_branch: String(snapshot.college_branch || ""),
         graduation_year: String(snapshot.graduation_year || "2026"),
@@ -397,7 +400,6 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
       row = insertHydratedUserRecord({
         uid: verified.uid,
         email: verified.email,
-        password_hash: verified.password_hash,
         full_name: verified.full_name,
         role: verified.role,
         linkedin_url: verified.linkedin_url,
