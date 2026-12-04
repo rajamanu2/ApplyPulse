@@ -16,7 +16,8 @@ declare global {
 }
 
 export async function GET(request: Request) {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -91,4 +92,8 @@ export async function GET(request: Request) {
   jobs.sort((a, b) => b.match_score - a.match_score || b.id - a.id);
 
   return NextResponse.json({ jobs, total: jobs.length });
+  } catch (err) {
+    console.error("[API /api/jobs GET] Error:", err);
+    return NextResponse.json({ error: "Failed to load jobs" }, { status: 500 });
+  }
 }

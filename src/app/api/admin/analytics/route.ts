@@ -16,7 +16,8 @@ function buildDateRange(days: number): string[] {
 }
 
 export async function GET(request: Request) {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -336,4 +337,11 @@ export async function GET(request: Request) {
     },
     dailySeries,
   });
+  } catch (err) {
+    console.error("[API /api/admin/analytics GET] Error:", err);
+    return NextResponse.json(
+      { error: "Failed to load admin analytics" },
+      { status: 500 }
+    );
+  }
 }

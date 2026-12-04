@@ -21,7 +21,10 @@ export function decodeOAuthState<T>(token: string | undefined): T | null {
   if (dotIdx <= 0) return null;
   const raw = token.slice(0, dotIdx);
   const sig = token.slice(dotIdx + 1);
-  if (signOAuthState(raw) !== sig) return null;
+  const expectedSig = signOAuthState(raw);
+  const bufA = Buffer.from(expectedSig, "utf8");
+  const bufB = Buffer.from(sig, "utf8");
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) return null;
 
   try {
     const jsonStr = Buffer.from(raw, "base64url").toString("utf8");

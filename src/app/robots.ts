@@ -14,8 +14,6 @@ export default function robots(): MetadataRoute.Robots {
           "wget",
           "ia_archiver",
           "CCBot",
-          "GPTBot",
-          "ClaudeBot",
           "Bytespider",
         ],
         disallow: ["/"],

@@ -54,7 +54,10 @@ function decodeVaultToken(token: string): ClientVaultPayload | null {
   if (dotIdx <= 0) return null;
   const compressed = token.slice(0, dotIdx);
   const sig = token.slice(dotIdx + 1);
-  if (signVaultToken(compressed) !== sig) return null;
+  const expectedSig = signVaultToken(compressed);
+  const bufA = Buffer.from(expectedSig, "utf8");
+  const bufB = Buffer.from(sig, "utf8");
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) return null;
 
   try {
     const inflated = zlib.inflateRawSync(Buffer.from(compressed, "base64url")).toString("utf8");
@@ -163,7 +166,7 @@ export async function GET() {
                 ? Number(pRow.smtp_port)
                 : undefined,
           smtp_user: String(pRow.smtp_user || ""),
-          smtp_pass: String(pRow.smtp_pass || ""),
+          smtp_pass: "",
           smtp_verified: Number(pRow.smtp_verified || 0),
           plan_tier: String(pRow.plan_tier || "free_trial"),
           linkedin_url: String(userRow?.linkedin_url || ""),
@@ -179,7 +182,7 @@ export async function GET() {
           center: String(userRow?.center || ""),
           linkedin_synced_at: String(pRow.linkedin_synced_at || ""),
           linkedin_profile_json: String(pRow.linkedin_profile_json || "{}"),
-          google_refresh_token: String(pRow.google_refresh_token || ""),
+          google_refresh_token: "",
           google_gmail_connected: Number(pRow.google_gmail_connected || 0),
         }
       : null;
@@ -355,7 +358,6 @@ export async function POST(request: Request) {
              smtp_user = CASE WHEN ? != '' THEN ? ELSE smtp_user END,
              smtp_pass = CASE WHEN ? != '' THEN ? ELSE smtp_pass END,
              smtp_verified = MAX(smtp_verified, ?),
-             plan_tier = CASE WHEN ? != '' THEN ? ELSE plan_tier END,
              linkedin_profile_json = CASE WHEN ? != '{}' AND ? != '' THEN ? ELSE linkedin_profile_json END,
              linkedin_synced_at = CASE WHEN ? != '' THEN ? ELSE linkedin_synced_at END,
              google_refresh_token = CASE WHEN ? != '' THEN ? ELSE google_refresh_token END,
@@ -414,8 +416,6 @@ export async function POST(request: Request) {
         p?.smtp_pass || "",
         p?.smtp_pass || "",
         p?.smtp_verified || 0,
-        p?.plan_tier || "",
-        p?.plan_tier || "",
         payload.linkedinProfileJson || p?.linkedin_profile_json || "{}",
         payload.linkedinProfileJson || p?.linkedin_profile_json || "{}",
         payload.linkedinProfileJson || p?.linkedin_profile_json || "{}",

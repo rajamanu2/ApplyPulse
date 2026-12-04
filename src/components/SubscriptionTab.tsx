@@ -448,7 +448,7 @@ function escapeHtml(input: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function openPrintableGstInvoice(invoice: NormalizedInvoice) {
+function openPrintableGstInvoice(invoice: NormalizedInvoice): boolean {
   const totalInr = Math.max(0, Number(invoice.amountInr) || 0);
   const taxableValue = +(totalInr / 1.18).toFixed(2);
   const cgst = +((totalInr - taxableValue) / 2).toFixed(2);
@@ -469,7 +469,7 @@ function openPrintableGstInvoice(invoice: NormalizedInvoice) {
       });
 
   const win = window.open("", "_blank", "width=860,height=920");
-  if (!win) return;
+  if (!win) return false;
 
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -663,6 +663,7 @@ function openPrintableGstInvoice(invoice: NormalizedInvoice) {
   win.document.open();
   win.document.write(html);
   win.document.close();
+  return true;
 }
 
 export function SubscriptionTab({
@@ -707,11 +708,6 @@ export function SubscriptionTab({
   const [upiOrderLoading, setUpiOrderLoading] = useState(false);
   const [upiSecondsLeft, setUpiSecondsLeft] = useState(0);
   const [copiedVpa, setCopiedVpa] = useState(false);
-  const [cardName, setCardName] = useState("Candidate Name");
-  const [cardNumber, setCardNumber] = useState("4532 •••• •••• 8914");
-  const [cardExpiry, setCardExpiry] = useState("08/29");
-  const [cardCvv, setCardCvv] = useState("•••");
-  const [selectedBank, setSelectedBank] = useState("HDFC Bank");
   const [promoInput, setPromoInput] = useState("");
   const [promoWaivedFree, setPromoWaivedFree] = useState(false);
   const [razorpayConfigured, setRazorpayConfigured] = useState(false);
@@ -1083,6 +1079,16 @@ export function SubscriptionTab({
     }
   };
 
+  const handlePrintInvoice = useCallback((invoice: NormalizedInvoice) => {
+    const opened = openPrintableGstInvoice(invoice);
+    if (!opened) {
+      const msg =
+        "Pop-up blocked by your browser. Please allow pop-ups for this site to print or download your GST invoice.";
+      setErrorMsg(msg);
+      setCheckoutError(msg);
+    }
+  }, []);
+
   const handleConfirmCheckout = async () => {
     if (!checkoutTier) return;
     setSubmittingCheckout(true);
@@ -1090,14 +1096,21 @@ export function SubscriptionTab({
     try {
       // If user is currently in student_passout mode and explicitly buys a Working Pro plan, switch to working_professional
       if (isStudentMode) {
-        await fetch("/api/subscription/checkout", {
+        const switchRes = await fetch("/api/subscription/checkout", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "switch_track",
             candidateTrack: "working_professional",
           }),
-        }).catch(() => null);
+        });
+        const switchData = await switchRes.json().catch(() => ({}));
+        if (!switchRes.ok || switchData?.ok === false) {
+          throw new Error(
+            switchData?.error ||
+              "Could not switch to Working Professional track before checkout."
+          );
+        }
         if (onSwitchTrack) {
           await onSwitchTrack("working_professional");
         }
@@ -1105,6 +1118,13 @@ export function SubscriptionTab({
       }
 
       // Real Dynamic UPI QR Flow (when paying via UPI and amount > ₹0)
+      if (pricingSummary.finalInr > 0 && paymentMethod !== "upi") {
+        setPaymentMethod("upi");
+        throw new Error(
+          "Card & NetBanking are coming soon. Please complete your payment using Verified UPI QR below."
+        );
+      }
+
       if (paymentMethod === "upi" && pricingSummary.finalInr > 0) {
         if (!upiOrder?.orderId) {
           throw new Error(
@@ -1352,6 +1372,14 @@ export function SubscriptionTab({
         </div>
       </section>
 
+      {/* GLOBAL ERROR BANNER (VISIBLE IN BOTH STUDENT & WORKING PRO MODES) */}
+      {errorMsg && (
+        <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
       {/* SECTION 1 — ACTIVE SUBSCRIPTION / STUDENT FULL ACCESS HERO */}
       {isStudentMode ? (
         /* STUDENT PASSOUT FULL ACCESS GLOWING EMERALD/INDIGO BENTO HERO */
@@ -1553,13 +1581,6 @@ export function SubscriptionTab({
               </button>
             </div>
           </div>
-
-          {errorMsg && (
-            <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
 
           {/* 2 CRISP USAGE PROGRESS BARS */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
@@ -1939,7 +1960,7 @@ export function SubscriptionTab({
             {displayInvoices.length > 0 && (
               <button
                 type="button"
-                onClick={() => openPrintableGstInvoice(displayInvoices[0])}
+                onClick={() => handlePrintInvoice(displayInvoices[0])}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-[#f5f5f7] hover:bg-indigo-50 text-[#1d1d1f] border border-black/10 transition cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5 text-indigo-600" />
@@ -2013,7 +2034,7 @@ export function SubscriptionTab({
                         <td className="py-3 pl-3 text-right">
                           <button
                             type="button"
-                            onClick={() => openPrintableGstInvoice(inv)}
+                            onClick={() => handlePrintInvoice(inv)}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f5f5f7] hover:bg-indigo-50 text-[#1d1d1f] border border-black/10 transition cursor-pointer"
                           >
                             <Printer className="w-3.5 h-3.5 text-indigo-600" />
@@ -2177,12 +2198,32 @@ export function SubscriptionTab({
                       <span>Go Auto-Apply Now</span>
                     </button>
 
-                    {displayInvoices.length > 0 && (
+                    {(checkoutSuccess.invoiceId || displayInvoices.length > 0) && (
                       <button
                         type="button"
-                        onClick={() =>
-                          openPrintableGstInvoice(displayInvoices[0])
-                        }
+                        onClick={() => {
+                          const matched = displayInvoices.find(
+                            (inv) => inv.invoiceNo === checkoutSuccess.invoiceId
+                          );
+                          const invoiceToPrint: NormalizedInvoice = matched ?? {
+                            id: checkoutSuccess.invoiceId,
+                            invoiceNo: checkoutSuccess.invoiceId,
+                            planId: checkoutTier.id,
+                            planName: checkoutSuccess.planTitle,
+                            amountInr: checkoutSuccess.amountPaidInr,
+                            currency: "INR",
+                            paymentMethod:
+                              pricingSummary.finalInr === 0 ? "Promo" : "UPI",
+                            promoCode: appliedPromo || "",
+                            transactionRef:
+                              checkoutSuccess.utrNumber ||
+                              displayInvoices[0]?.transactionRef ||
+                              "VERIFIED",
+                            status: "paid",
+                            createdAt: new Date().toISOString(),
+                          };
+                          handlePrintInvoice(invoiceToPrint);
+                        }}
                         className="inline-flex items-center gap-1.5 px-4 py-3 rounded-full text-xs font-semibold bg-[#f5f5f7] text-[#1d1d1f] border border-black/10 cursor-pointer"
                       >
                         <Printer className="w-4 h-4 text-indigo-600" />
@@ -2285,27 +2326,27 @@ export function SubscriptionTab({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPaymentMethod("card")}
-                          className={`py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 border transition cursor-pointer ${
-                            paymentMethod === "card"
-                              ? "bg-[#122e6d] text-white border-[#122e6d] shadow-xs"
-                              : "bg-[#f5f5f7] text-[#1d1d1f] border-black/10"
-                          }`}
+                          disabled
+                          title="Card payments are coming soon — please use Verified UPI QR"
+                          className="py-2 px-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 border bg-[#f5f5f7] text-[#6e6e73] border-black/10 opacity-65 cursor-not-allowed"
                         >
                           <CreditCard className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">Card</span>
+                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
+                            Soon
+                          </span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPaymentMethod("netbanking")}
-                          className={`py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 border transition cursor-pointer ${
-                            paymentMethod === "netbanking"
-                              ? "bg-[#122e6d] text-white border-[#122e6d] shadow-xs"
-                              : "bg-[#f5f5f7] text-[#1d1d1f] border-black/10"
-                          }`}
+                          disabled
+                          title="NetBanking is coming soon — please use Verified UPI QR"
+                          className="py-2 px-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 border bg-[#f5f5f7] text-[#6e6e73] border-black/10 opacity-65 cursor-not-allowed"
                         >
                           <Building2 className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">NetBanking</span>
+                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
+                            Soon
+                          </span>
                         </button>
                       </div>
 
@@ -2554,92 +2595,22 @@ export function SubscriptionTab({
                         </div>
                       )}
 
-                      {paymentMethod === "card" && (
-                        <div className="rounded-2xl bg-white border border-black/[0.08] p-4 grid grid-cols-2 gap-3">
-                          {!razorpayConfigured && (
-                            <div className="col-span-2 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] font-semibold text-amber-900">
-                              Card gateway is not configured on this server. Please switch to Verified UPI QR to complete your payment.
-                            </div>
-                          )}
-                          <div className="col-span-2">
-                            <label className="text-[11px] font-semibold text-[#6e6e73]">
-                              Cardholder Name
-                            </label>
-                            <input
-                              type="text"
-                              value={cardName}
-                              onChange={(e) => setCardName(e.target.value)}
-                              className="editorial-input rounded-xl px-3.5 py-2 text-xs w-full mt-1"
-                            />
+                      {(paymentMethod === "card" || paymentMethod === "netbanking") && (
+                        <div className="rounded-2xl bg-amber-50/80 border border-amber-200 p-4 space-y-2.5 text-center">
+                          <div className="text-xs font-extrabold text-amber-900">
+                            {paymentMethod === "card" ? "Card" : "NetBanking"} Gateway — Coming Soon
                           </div>
-                          <div className="col-span-2">
-                            <label className="text-[11px] font-semibold text-[#6e6e73]">
-                              Card Number (Visa / Mastercard / RuPay)
-                            </label>
-                            <input
-                              type="text"
-                              value={cardNumber}
-                              onChange={(e) => setCardNumber(e.target.value)}
-                              className="editorial-input rounded-xl px-3.5 py-2 text-xs font-mono w-full mt-1"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[11px] font-semibold text-[#6e6e73]">
-                              Expiry (MM/YY)
-                            </label>
-                            <input
-                              type="text"
-                              value={cardExpiry}
-                              onChange={(e) => setCardExpiry(e.target.value)}
-                              className="editorial-input rounded-xl px-3.5 py-2 text-xs w-full mt-1"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[11px] font-semibold text-[#6e6e73]">
-                              CVV
-                            </label>
-                            <input
-                              type="password"
-                              value={cardCvv}
-                              onChange={(e) => setCardCvv(e.target.value)}
-                              className="editorial-input rounded-xl px-3.5 py-2 text-xs w-full mt-1"
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      {paymentMethod === "netbanking" && (
-                        <div className="rounded-2xl bg-white border border-black/[0.08] p-4 space-y-2.5">
-                          {!razorpayConfigured && (
-                            <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] font-semibold text-amber-900">
-                              NetBanking gateway is not configured on this server. Please switch to Verified UPI QR to complete your payment.
-                            </div>
-                          )}
-                          <div className="text-[11px] font-semibold text-[#6e6e73]">
-                            Choose Bank for Instant NetBanking Authorization:
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            {[
-                              "HDFC Bank",
-                              "ICICI Bank",
-                              "State Bank of India",
-                              "Axis Bank",
-                              "Kotak Mahindra",
-                            ].map((bank) => (
-                              <button
-                                key={bank}
-                                type="button"
-                                onClick={() => setSelectedBank(bank)}
-                                className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition cursor-pointer ${
-                                  selectedBank === bank
-                                    ? "bg-indigo-50 text-indigo-700 border-indigo-300"
-                                    : "bg-[#f5f5f7] text-[#1d1d1f] border-black/10"
-                                }`}
-                              >
-                                {bank}
-                              </button>
-                            ))}
-                          </div>
+                          <p className="text-[11px] text-amber-800">
+                            Card &amp; NetBanking payments are not enabled yet. Use Verified UPI QR (0% fee) for instant activation.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setPaymentMethod("upi")}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold bg-[#122e6d] text-white cursor-pointer"
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                            <span>Switch to Verified UPI QR</span>
+                          </button>
                         </div>
                       )}
                     </div>

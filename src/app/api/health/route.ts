@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { NextResponse } from "next/server";
+import { getCurrentUser } from "@/lib/auth";
 import { DATA_DIR, getDb } from "@/lib/db";
 import { getRealtimeStats } from "@/lib/realtime-bus";
 import { getSchedulerTelemetry } from "@/lib/cron";
@@ -40,6 +41,21 @@ export async function GET() {
       activeSubscriptions = 0;
     }
 
+    let isAdmin = false;
+    try {
+      const user = await getCurrentUser();
+      isAdmin = user?.role === "admin";
+    } catch {
+      isAdmin = false;
+    }
+
+    if (!isAdmin) {
+      return NextResponse.json({
+        status: "ok",
+        timestamp: new Date().toISOString(),
+      });
+    }
+
     let diskWritable = false;
     try {
       fs.accessSync(DATA_DIR, fs.constants.W_OK);
@@ -62,9 +78,9 @@ export async function GET() {
       realtime: getRealtimeStats(),
       scheduler: getSchedulerTelemetry(),
     });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
-      { status: "error", message: err instanceof Error ? err.message : "DB error" },
+      { status: "error", message: "Health check failed" },
       { status: 500 }
     );
   }

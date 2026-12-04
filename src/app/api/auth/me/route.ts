@@ -18,8 +18,6 @@ export async function GET() {
       return NextResponse.json({
         user: null,
         profile: null,
-        globalSmtpConfigured: isGlobalSmtpConfigured(),
-        scheduler,
       });
     }
 
@@ -28,7 +26,7 @@ export async function GET() {
       user,
       profile,
       globalSmtpConfigured: isGlobalSmtpConfigured(),
-      scheduler,
+      ...(user.role === "admin" ? { scheduler } : {}),
     });
   } catch (err) {
     console.error("[Auth Me] Unhandled error:", err);

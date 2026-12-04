@@ -38,7 +38,7 @@ describe("Tier 4 — Real-World End-to-End Application Journeys (5 scenarios)", 
         full_name: "Journey One Student",
         center: "Paderu",
       });
-      assert.equal(reg.status, 200);
+      assert.equal(reg.status, 201);
       const userId = Number((reg.data.user as { id: number }).id);
 
       const bootMod = await rt.importMod<typeof import("@/app/api/student/bootstrap/route")>(

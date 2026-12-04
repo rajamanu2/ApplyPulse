@@ -68,10 +68,18 @@ export function HomeAppShell({
   }, []);
 
   async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    setUser(null);
-    setProfile(null);
-    notify("Signed out successfully", "info");
+    try {
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+      if (!res.ok) {
+        notify("Failed to sign out. Please try again.", "error");
+        return;
+      }
+      setUser(null);
+      setProfile(null);
+      notify("Signed out successfully", "info");
+    } catch {
+      notify("Network error while signing out. Please try again.", "error");
+    }
   }
 
   return (

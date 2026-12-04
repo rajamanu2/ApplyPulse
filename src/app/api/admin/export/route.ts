@@ -12,7 +12,8 @@ function csvEscape(val: unknown): string {
 }
 
 export async function GET(request: Request) {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -105,4 +106,11 @@ export async function GET(request: Request) {
         .slice(0, 10)}.csv"`,
     },
   });
+  } catch (err) {
+    console.error("[API /api/admin/export GET] Error:", err);
+    return NextResponse.json(
+      { error: "Failed to export placement report" },
+      { status: 500 }
+    );
+  }
 }

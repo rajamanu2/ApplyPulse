@@ -67,7 +67,8 @@ declare global {
 }
 
 export async function GET() {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -202,6 +203,10 @@ export async function GET() {
   }));
 
   return NextResponse.json({ applications, counts });
+  } catch (err) {
+    console.error("[API /api/applications GET] Error:", err);
+    return NextResponse.json({ error: "Failed to load applications" }, { status: 500 });
+  }
 }
 
 export async function POST(request: Request) {
@@ -210,12 +215,18 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Student login required" }, { status: 401 });
   }
 
+  let body: {
+    jobId?: number;
+    status?: string;
+    confirmExternalSubmission?: boolean;
+  };
   try {
-    const body = (await request.json()) as {
-      jobId?: number;
-      status?: string;
-      confirmExternalSubmission?: boolean;
-    };
+    body = (await request.json()) as typeof body;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+  }
+
+  try {
     if (!body.jobId) {
       return NextResponse.json({ error: "jobId is required" }, { status: 400 });
     }
@@ -601,23 +612,29 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  let body: {
+    id?: number;
+    jobId?: number;
+    company?: string;
+    roleTitle?: string;
+    applyUrl?: string;
+    status?: string;
+    confirmExternalSubmission?: boolean;
+    hr_replied?: boolean;
+    reply_summary?: string;
+    interview_round?: string;
+    interview_date?: string;
+    interview_mode?: string;
+    meeting_link?: string;
+    placed_ctc?: string;
+  };
   try {
-    const body = (await request.json()) as {
-      id?: number;
-      jobId?: number;
-      company?: string;
-      roleTitle?: string;
-      applyUrl?: string;
-      status?: string;
-      confirmExternalSubmission?: boolean;
-      hr_replied?: boolean;
-      reply_summary?: string;
-      interview_round?: string;
-      interview_date?: string;
-      interview_mode?: string;
-      meeting_link?: string;
-      placed_ctc?: string;
-    };
+    body = (await request.json()) as typeof body;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+  }
+
+  try {
 
     const allowed = new Set([
       "queued",
@@ -727,6 +744,22 @@ export async function PATCH(request: Request) {
           const isConfirmedCreate =
             Boolean(requestedStatus && SUBMITTED_STATUSES_SET.has(requestedStatus)) &&
             body.confirmExternalSubmission === true;
+          if (isConfirmedCreate) {
+            const quota = checkQuotaForStudent(user.id, "job", 1);
+            if (!quota.isUnlimited && (quota.quotaReached || Number(quota.allowedCount || 0) <= 0)) {
+              return NextResponse.json(
+                {
+                  error:
+                    quota.upgradeMessage ||
+                    "Application limit reached for your current plan. Please upgrade to continue.",
+                  quotaReached: true,
+                  suggestedUpgrade: quota.suggestedUpgrade ? String(quota.suggestedUpgrade) : "starter_899",
+                  planId: quota.planId,
+                },
+                { status: 402 }
+              );
+            }
+          }
           const createStatus = requestedStatus || "external_opened";
           const createVerified = isConfirmedCreate ? 1 : 0;
           const createExternalConfirmedAt = isConfirmedCreate ? nowIsoCreate : "";

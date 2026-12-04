@@ -11,7 +11,8 @@ import {
 } from "@/lib/subscriptions";
 
 export async function POST(request: Request) {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
@@ -159,4 +160,11 @@ export async function POST(request: Request) {
     transactionRef: result.transactionRef,
     message: `${plan.name} activated for ${validityLabel}${promoNote}! Invoice ${result.invoiceNo} generated.`,
   });
+  } catch (err) {
+    console.error("[API /api/subscription/checkout POST] Error:", err);
+    return NextResponse.json(
+      { error: "Failed to process subscription checkout" },
+      { status: 500 }
+    );
+  }
 }

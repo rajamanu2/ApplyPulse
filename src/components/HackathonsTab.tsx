@@ -24,6 +24,7 @@ import {
   Building2,
   Tag,
   Check,
+  AlertCircle,
 } from "lucide-react";
 import {
   GLOBAL_HACKATHON_PLATFORMS,
@@ -92,11 +93,13 @@ export function HackathonsTab({
   const [sortBy, setSortBy] = useState<SortOption>("best_match");
   const [showLaunchpad, setShowLaunchpad] = useState<boolean>(true);
   const [trackingLoadingId, setTrackingLoadingId] = useState<number | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
 
   const fetchHackathons = useCallback(async (isSync = false) => {
     try {
       if (isSync) setSyncing(true);
       else setLoading(true);
+      setFetchError(null);
 
       const endpoint = isSync ? "/api/hackathons/sync" : "/api/hackathons";
       const method = isSync ? "POST" : "GET";
@@ -106,11 +109,11 @@ export function HackathonsTab({
         headers: { "Content-Type": "application/json" },
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(`Failed to load hackathons (HTTP ${res.status})`);
+        throw new Error(data?.error || `Failed to load hackathons (HTTP ${res.status})`);
       }
 
-      const data = await res.json();
       if (data.ok && Array.isArray(data.hackathons)) {
         setHackathons(data.hackathons);
         onHackathonsUpdated?.(data.hackathons);
@@ -128,7 +131,11 @@ export function HackathonsTab({
         throw new Error(data.error || errDetails || "Failed to load hackathon data");
       }
     } catch (err: any) {
-      notify?.(err?.message || "Failed to load hackathons", "error");
+      const msg = err?.message || "Failed to load hackathons";
+      if (!isSync) {
+        setFetchError(msg);
+      }
+      notify?.(msg, "error");
     } finally {
       setLoading(false);
       setSyncing(false);
@@ -566,6 +573,26 @@ export function HackathonsTab({
             </div>
           ))}
         </div>
+      ) : fetchError && hackathons.length === 0 ? (
+        <div className="bg-red-50/80 rounded-3xl border border-red-200 p-8 sm:p-10 text-center space-y-4 shadow-xs">
+          <div className="w-12 h-12 mx-auto rounded-full bg-red-100 text-red-600 flex items-center justify-center">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-base font-bold text-red-950">Could not load hackathons</h3>
+            <p className="text-xs text-red-700 max-w-md mx-auto">{fetchError}</p>
+          </div>
+          <div className="pt-1 flex justify-center">
+            <button
+              onClick={() => fetchHackathons(false)}
+              disabled={loading}
+              className="px-4 py-2 rounded-full text-xs font-semibold bg-red-600 hover:bg-red-700 text-white transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              <span>Retry</span>
+            </button>
+          </div>
+        </div>
       ) : filteredHackathons.length === 0 ? (
         <div className="bg-white rounded-3xl border border-black/[0.06] p-12 text-center space-y-4 shadow-xs">
           <div className="w-14 h-14 mx-auto rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center">
@@ -592,10 +619,11 @@ export function HackathonsTab({
             </button>
             <button
               onClick={() => fetchHackathons(true)}
-              className="px-4 py-2 rounded-full text-xs font-semibold bg-[#1d1d1f] hover:bg-black text-white transition-colors cursor-pointer flex items-center gap-1.5"
+              disabled={syncing}
+              className="px-4 py-2 rounded-full text-xs font-semibold bg-[#1d1d1f] hover:bg-black text-white transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Resync APIs</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
+              <span>{syncing ? "Syncing..." : "Resync APIs"}</span>
             </button>
           </div>
         </div>

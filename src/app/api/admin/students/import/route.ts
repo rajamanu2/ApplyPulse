@@ -41,8 +41,29 @@ export async function POST(request: Request) {
       );
     }
 
+    const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
+    const lowerName = (file.name || "").toLowerCase();
+    if (!/\.(xlsx|xls|csv)$/i.test(lowerName)) {
+      return NextResponse.json(
+        { error: "Unsupported file type. Please upload a .xlsx, .xls, or .csv file." },
+        { status: 400 }
+      );
+    }
+    if (file.size <= 0 || file.size > MAX_IMPORT_BYTES) {
+      return NextResponse.json(
+        { error: "File must be non-empty and under 10 MB." },
+        { status: 400 }
+      );
+    }
+
     const buffer = Buffer.from(await file.arrayBuffer());
     const wb = XLSX.read(buffer, { type: "buffer" });
+    if (!wb.SheetNames || wb.SheetNames.length === 0) {
+      return NextResponse.json(
+        { error: "Uploaded spreadsheet contains no worksheets." },
+        { status: 400 }
+      );
+    }
     const firstSheet = wb.Sheets[wb.SheetNames[0]];
     const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: "" });
 
@@ -63,50 +84,61 @@ export async function POST(request: Request) {
     let created = 0;
     let skipped = 0;
 
-    for (const row of rows) {
-      const norm: Record<string, string> = {};
-      for (const [k, v] of Object.entries(row)) {
-        norm[k.trim().toLowerCase()] = String(v ?? "").trim();
+    db.exec("BEGIN");
+    try {
+      for (const row of rows) {
+        const norm: Record<string, string> = {};
+        for (const [k, v] of Object.entries(row)) {
+          norm[k.trim().toLowerCase()] = String(v ?? "").trim();
+        }
+
+        const fullName = norm["full name"] || norm["name"] || norm["student name"] || "";
+        const email = (norm["email"] || norm["email address"] || "").toLowerCase();
+        if (!fullName || !email || !email.includes("@")) {
+          skipped++;
+          continue;
+        }
+
+        const center = norm["rn center"] || norm["center"] || norm["campus"] || "Paderu";
+        const branch = norm["branch"] || norm["degree"] || norm["college branch"] || "B.Tech";
+        const batch = norm["batch"] || norm["graduation year"] || norm["year"] || "2026";
+        const phone = norm["phone"] || norm["mobile"] || "";
+        const rawPass = norm["password"] || "";
+        const passHash =
+          rawPass && rawPass !== "RNStudent@2026" ? bcrypt.hashSync(rawPass, 8) : defaultHash;
+
+        const skills = (norm["skills"] || "JavaScript, SQL")
+          .split(/[,;|]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const roles = (norm["target roles"] || norm["roles"] || "Software Engineer, Salesforce Administrator")
+          .split(/[,;|]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        const res = insertUser.run(email, passHash, fullName, phone, branch, batch, center);
+        if (res.changes > 0) {
+          const uid = Number(res.lastInsertRowid);
+          insertProfile.run(
+            uid,
+            `${fullName} — ${center} RN Center`,
+            JSON.stringify(skills),
+            JSON.stringify(roles),
+            JSON.stringify(["Bengaluru", "Hyderabad", "Pune", "Remote"])
+          );
+          created++;
+        } else {
+          skipped++;
+        }
       }
-
-      const fullName = norm["full name"] || norm["name"] || norm["student name"] || "";
-      const email = (norm["email"] || norm["email address"] || "").toLowerCase();
-      if (!fullName || !email || !email.includes("@")) {
-        skipped++;
-        continue;
+      db.exec("COMMIT");
+    } catch (txErr) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback error
       }
-
-      const center = norm["rn center"] || norm["center"] || norm["campus"] || "Paderu";
-      const branch = norm["branch"] || norm["degree"] || norm["college branch"] || "B.Tech";
-      const batch = norm["batch"] || norm["graduation year"] || norm["year"] || "2026";
-      const phone = norm["phone"] || norm["mobile"] || "";
-      const rawPass = norm["password"] || "";
-      const passHash =
-        rawPass && rawPass !== "RNStudent@2026" ? bcrypt.hashSync(rawPass, 8) : defaultHash;
-
-      const skills = (norm["skills"] || "JavaScript, SQL")
-        .split(/[,;|]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const roles = (norm["target roles"] || norm["roles"] || "Software Engineer, Salesforce Administrator")
-        .split(/[,;|]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-
-      const res = insertUser.run(email, passHash, fullName, phone, branch, batch, center);
-      if (res.changes > 0) {
-        const uid = Number(res.lastInsertRowid);
-        insertProfile.run(
-          uid,
-          `${fullName} — ${center} RN Center`,
-          JSON.stringify(skills),
-          JSON.stringify(roles),
-          JSON.stringify(["Bengaluru", "Hyderabad", "Pune", "Remote"])
-        );
-        created++;
-      } else {
-        skipped++;
-      }
+      throw txErr;
     }
 
     return NextResponse.json({

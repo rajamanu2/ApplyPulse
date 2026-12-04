@@ -1,45 +1,30 @@
-# Google Search Console & Production Deploy Guide (ApplyPulse)
+# Google Search Console, Google Ads & Hostinger Deploy Guide (ApplyPulse)
 
-This runbook walks through deploying `student-job-portal` with the right SEO environment variables on **Vercel** or **Render**, verifying your domain in **Google Search Console (GSC)**, submitting your sitemap, requesting indexing on priority landing pages, and running a post-deploy verification checklist.
+This runbook walks through deploying `student-job-portal` to **Hostinger (`https://applypulse.in`)** with the right SEO & Google Ads environment variables, verifying your domain in **Google Search Console (GSC)**, submitting your sitemap, requesting indexing on priority landing pages, and running a post-deploy verification checklist.
 
-> **Important:** `NEXT_PUBLIC_SITE_URL` and `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` are `NEXT_PUBLIC_*` variables. Next.js embeds them into the build output at build time—**you must trigger a fresh redeploy/rebuild** whenever you add or change them.
-
----
-
-## 1. Set Environment Variables & Redeploy
-
-Replace `https://applypulse.in` with your actual production domain (no trailing slash). Leave `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` blank until you copy the token in Step 2A (or skip it if you use DNS TXT verification in Step 2B).
-
-### Option A: Vercel (Dashboard or CLI)
-
-This repo includes `vercel.json` targeting the Next.js web service at `.`.
-
-#### Via Vercel Dashboard
-1. Open your project in the [Vercel Dashboard](https://vercel.com/dashboard).
-2. Go to **Settings → Environment Variables**.
-3. Add the following variables for **Production** (and optionally **Preview**):
-   - **Key:** `NEXT_PUBLIC_SITE_URL`  
-     **Value:** `https://<your-domain>` (e.g. `https://applypulse.in`)
-   - **Key:** `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION`  
-     **Value:** `<your-gsc-verification-token>` (only the `content` value, not the full `<meta>` tag)
-4. Go to **Deployments**, click the **`⋯`** menu on the latest production deployment, and click **Redeploy** (leave **Use existing Build Cache** unchecked so the new env vars are baked in).
-
-#### Via Vercel CLI (Copy-Paste)
-```bash
-# Run from student-job-portal/
-vercel env add NEXT_PUBLIC_SITE_URL production
-# When prompted, enter: https://<your-domain>
-
-vercel env add NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION production
-# When prompted, enter: <your-gsc-verification-token>
-
-# Trigger a fresh production build & deploy
-vercel --prod
-```
+> **Important:** `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION`, `NEXT_PUBLIC_GA_MEASUREMENT_ID`, and `NEXT_PUBLIC_GOOGLE_ADS_*` are `NEXT_PUBLIC_*` variables. Next.js embeds them into the build output at build time—**you must trigger a fresh rebuild/redeploy on Hostinger** whenever you add or change them.
 
 ---
 
-### Option B: Render (Dashboard or Blueprint)
+## 1. Set Environment Variables on Hostinger & Redeploy
+
+Ensure `NEXT_PUBLIC_SITE_URL` is set to `https://applypulse.in` (no trailing slash). Leave `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` blank until you copy the token in Step 2A (or skip it if you use Hostinger DNS TXT verification in Step 2B).
+
+### Primary: Hostinger hPanel (Node.js Web Hosting for `applypulse.in`)
+
+1. Open **Hostinger hPanel** → **Websites** → **`applypulse.in`** → **Advanced** / **Node.js** → **Environment Variables**.
+2. Add the following variables:
+   - **Key:** `NEXT_PUBLIC_SITE_URL` → **Value:** `https://applypulse.in`
+   - **Key:** `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` → **Value:** `<your-gsc-verification-token>` (only the `content` value, not the full `<meta>` tag)
+   - **Key:** `NEXT_PUBLIC_GA_MEASUREMENT_ID` → **Value:** `G-XXXXXXXXXX`
+   - **Key:** `NEXT_PUBLIC_GOOGLE_ADS_ID` → **Value:** `AW-XXXXXXXXXX`
+   - **Key:** `NEXT_PUBLIC_GOOGLE_ADS_SIGNUP_LABEL` → **Value:** `<your-signup-conversion-label>`
+   - **Key:** `NEXT_PUBLIC_GOOGLE_ADS_ATS_LABEL` → **Value:** `<your-ats-conversion-label>`
+3. Click **Save** and trigger a **Redeploy / Rebuild** in Hostinger so Next.js bakes the `NEXT_PUBLIC_*` values into the production bundle.
+
+---
+
+### Fallback Option: Render (Blueprint)
 
 This repo includes `render.yaml` defining the Docker web service `applypulse-rn-portal` with health check `/api/health` and persistent disk `/app/data`.
 

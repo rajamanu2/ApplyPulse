@@ -15,20 +15,29 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const user = await getCurrentUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  if (user.role !== "admin") {
-    return NextResponse.json({ error: "Admin access required" }, { status: 403 });
-  }
+  try {
+    const user = await getCurrentUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (user.role !== "admin") {
+      return NextResponse.json({ error: "Admin access required" }, { status: 403 });
+    }
 
-  const metrics = getAdminSubscriptionMetrics();
-  return NextResponse.json(metrics);
+    const metrics = getAdminSubscriptionMetrics();
+    return NextResponse.json(metrics);
+  } catch (err) {
+    console.error("[API /api/admin/subscriptions GET] Error:", err);
+    return NextResponse.json(
+      { error: "Failed to load subscription metrics" },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(request: Request) {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -163,4 +172,11 @@ export async function POST(request: Request) {
     metrics: getAdminSubscriptionMetrics(),
     message: `Activated ${plan.name} (${plan.badge}) for ${updatedCount} candidate(s) in ${cohortLabel}.`,
   });
+  } catch (err) {
+    console.error("[API /api/admin/subscriptions POST] Error:", err);
+    return NextResponse.json(
+      { error: "Failed to update subscription" },
+      { status: 500 }
+    );
+  }
 }

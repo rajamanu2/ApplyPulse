@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import { trackConversion } from "@/lib/analytics";
 import {
   AlertCircle,
   ArrowRight,
@@ -69,6 +70,9 @@ export function FreeAtsCheckerClient() {
         setError(data.error || "Failed to analyze resume.");
       } else {
         setResult(data.result);
+        trackConversion("ats_check", {
+          target_role: targetRole.trim() || "general",
+        });
       }
     } catch {
       setError("Network error while scanning resume. Please try again.");

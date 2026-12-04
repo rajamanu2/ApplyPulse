@@ -8,7 +8,8 @@ interface MatchRingProps {
 }
 
 export function MatchRing({ score, size = 48 }: MatchRingProps) {
-  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+  const safeScore = Number.isFinite(score) ? score : 0;
+  const clamped = Math.max(0, Math.min(100, Math.round(safeScore)));
   const strokeWidth = 4.5;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;

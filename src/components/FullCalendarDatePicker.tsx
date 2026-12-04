@@ -284,13 +284,12 @@ export function FullCalendarDatePicker({
     // Leading days from previous month
     for (let i = firstWeekday - 1; i >= 0; i--) {
       const d = daysInPrev - i;
-      const y = clampYear(prevMonthYear, safeMinYear, safeMaxYear);
       cells.push({
         day: d,
         monthIndex: prevMonthIdx,
-        year: y,
+        year: prevMonthYear,
         inCurrentMonth: false,
-        iso: formatIso(y, prevMonthIdx, d),
+        iso: formatIso(prevMonthYear, prevMonthIdx, d),
       });
     }
 
@@ -310,18 +309,17 @@ export function FullCalendarDatePicker({
     const nextMonthIdx = viewMonth === 11 ? 0 : viewMonth + 1;
     const remainder = cells.length % 7 === 0 ? 0 : 7 - (cells.length % 7);
     for (let d = 1; d <= remainder; d++) {
-      const y = clampYear(nextMonthYear, safeMinYear, safeMaxYear);
       cells.push({
         day: d,
         monthIndex: nextMonthIdx,
-        year: y,
+        year: nextMonthYear,
         inCurrentMonth: false,
-        iso: formatIso(y, nextMonthIdx, d),
+        iso: formatIso(nextMonthYear, nextMonthIdx, d),
       });
     }
 
     return cells;
-  }, [viewYear, viewMonth, safeMinYear, safeMaxYear]);
+  }, [viewYear, viewMonth]);
 
   const handlePrevMonth = () => {
     if (viewMonth === 0) {
@@ -360,6 +358,8 @@ export function FullCalendarDatePicker({
     if (parsed.kind === "iso" && parsed.day !== null) {
       const maxD = getDaysInMonth(viewYear, nextMonthIdx);
       onChange(formatIso(viewYear, nextMonthIdx, Math.min(parsed.day, maxD)));
+    } else if (parsed.kind === "year") {
+      onChange(formatIso(viewYear, nextMonthIdx, 15));
     }
   };
 
@@ -474,6 +474,8 @@ export function FullCalendarDatePicker({
 
           <div className="grid grid-cols-7 gap-0.5">
             {calendarCells.map((cell) => {
+              const isOutOfBounds =
+                cell.year < safeMinYear || cell.year > safeMaxYear;
               const isSelected =
                 parsed.kind === "iso" && parsed.isoString === cell.iso;
               const isToday = todayInfo.iso === cell.iso;
@@ -482,17 +484,20 @@ export function FullCalendarDatePicker({
                 <button
                   key={cell.iso}
                   type="button"
+                  disabled={isOutOfBounds}
                   onClick={() =>
                     handleSelectDay(cell.year, cell.monthIndex, cell.day)
                   }
-                  className={`h-8 w-full rounded-full text-xs transition inline-flex items-center justify-center cursor-pointer ${
-                    isSelected
-                      ? "bg-indigo-600 text-white font-extrabold shadow-xs"
+                  className={`h-8 w-full rounded-full text-xs transition inline-flex items-center justify-center ${
+                    isOutOfBounds
+                      ? "text-[#d4d4d8] cursor-not-allowed opacity-50"
+                      : isSelected
+                      ? "bg-indigo-600 text-white font-extrabold shadow-xs cursor-pointer"
                       : isToday
-                      ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-400 font-bold"
+                      ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-400 font-bold cursor-pointer"
                       : cell.inCurrentMonth
-                      ? "text-[#1d1d1f] font-semibold hover:bg-indigo-50 hover:text-indigo-700"
-                      : "text-[#a1a1aa] font-normal hover:bg-[#f5f5f7]"
+                      ? "text-[#1d1d1f] font-semibold hover:bg-indigo-50 hover:text-indigo-700 cursor-pointer"
+                      : "text-[#a1a1aa] font-normal hover:bg-[#f5f5f7] cursor-pointer"
                   }`}
                 >
                   {cell.day}

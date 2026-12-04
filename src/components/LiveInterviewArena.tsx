@@ -1076,7 +1076,11 @@ export function LiveInterviewArena({
           setMicNotice(
             "Microphone permission was blocked by the browser. Allow mic access in the URL bar or type your hybrid answer below."
           );
-        } else if (ev.error !== "aborted" && ev.error !== "no-speech") {
+        } else if (ev.error === "no-speech") {
+          setMicNotice(
+            "No speech detected. Check your microphone, click the mic button to try again, or type your answer below."
+          );
+        } else if (ev.error !== "aborted") {
           setMicNotice(
             `Live mic paused (${ev.error}). You can resume speaking or edit directly in the composer.`
           );
@@ -1188,7 +1192,7 @@ export function LiveInterviewArena({
         if (!silent) setLoadingRoadmap(false);
         return;
       }
-      const data = asRecord(await res.json());
+      const data = asRecord(await res.json().catch(() => ({})));
       if (typeof data.candidateTrack === "string" && data.candidateTrack) {
         setApiTrack(data.candidateTrack);
       }
@@ -1230,7 +1234,7 @@ export function LiveInterviewArena({
           const r = asRecord(item);
           const lvl = Math.max(1, Math.min(6, Number(r.level ?? 1)));
           return {
-            id: Number(r.id ?? r.sessionId ?? i + 1),
+            id: Number(r.id ?? r.sessionId ?? 0) || -(i + 1),
             level: lvl,
             stageTitle: String(
               r.stageTitle ??
@@ -1301,8 +1305,12 @@ export function LiveInterviewArena({
       } else {
         setResumableSession(null);
       }
-    } catch {
-      // Keep default catalog gracefully if network transiently unavailable
+    } catch (err: any) {
+      if (!silent) {
+        setErrorBanner(
+          err?.message || "Could not load live interview roadmap. Please try refreshing."
+        );
+      }
     } finally {
       if (!silent) setLoadingRoadmap(false);
     }
@@ -1373,7 +1381,7 @@ export function LiveInterviewArena({
           body: JSON.stringify(payload),
         });
 
-        const data = asRecord(await res.json());
+        const data = asRecord(await res.json().catch(() => ({})));
         if (!res.ok || data.ok === false) {
           setErrorBanner(
             String(
@@ -1477,6 +1485,7 @@ export function LiveInterviewArena({
     setInterimSpeech("");
     setUsedVoiceInTurn(false);
     setLatestEvaluation(null);
+    setCompletedSummary(null);
     setPendingAdvance(null);
     setTurnHistory(resumableSession.turns || []);
     setShowModelAnswer(false);
@@ -1519,7 +1528,7 @@ export function LiveInterviewArena({
         }),
       });
 
-      const data = asRecord(await res.json());
+      const data = asRecord(await res.json().catch(() => ({})));
       if (!res.ok || data.ok === false) {
         setErrorBanner(
           String(data.error ?? data.message ?? "Could not evaluate answer. Please retry.")
@@ -1680,7 +1689,7 @@ export function LiveInterviewArena({
           sessionToken: activeSession.sessionToken || undefined,
         }),
       });
-      const data = asRecord(await res.json());
+      const data = asRecord(await res.json().catch(() => ({})));
       if (!res.ok || data.ok === false) {
         setErrorBanner(String(data.error ?? "Unable to skip question."));
         return;
@@ -1704,15 +1713,35 @@ export function LiveInterviewArena({
       );
 
       if (data.sessionCompleted || !data.nextQuestion) {
+        const skippedTurn: QuestionTurnReview = {
+          questionNumber: currentQuestion.questionNumber,
+          prompt: currentQuestion.prompt,
+          category: currentQuestion.category,
+          isFollowUp: currentQuestion.isFollowUp,
+          answerText: "[Skipped]",
+          evaluation: normalizeEvaluation({
+            overallScore: 0,
+            depthScore: 0,
+            clarityScore: 0,
+            relevanceScore: 0,
+            spokenFeedback: "Question skipped.",
+          }),
+        };
+        const updatedTurns = [...turnHistory, skippedTurn];
+        setTurnHistory(updatedTurns);
+
         const summary = normalizeStageResult(
           data.stageResult,
           activeSession,
-          turnHistory
+          updatedTurns
         );
         stopCameraStream();
         setCompletedSummary(summary);
         setViewMode("summary");
         void fetchRoadmap(true);
+        if (summary.passed) {
+          onStageUnlocked?.();
+        }
       } else {
         const nextQ = normalizeQuestion(
           data.nextQuestion,
@@ -1742,6 +1771,7 @@ export function LiveInterviewArena({
     turnHistory,
     stopCameraStream,
     fetchRoadmap,
+    onStageUnlocked,
     speakText,
   ]);
 
@@ -2226,9 +2256,9 @@ export function LiveInterviewArena({
                     <span>Expected Focus Hints & Rubric Signals</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {currentQuestion.focusHints.slice(0, 7).map((hint) => (
+                    {currentQuestion.focusHints.slice(0, 7).map((hint, idx) => (
                       <span
-                        key={hint}
+                        key={`${hint}-${idx}`}
                         className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium bg-white/90 text-[#1d1d1f] border border-black/[0.08]"
                       >
                         {hint}
@@ -2593,9 +2623,9 @@ export function LiveInterviewArena({
                         ✓ Matched Concepts & Signals
                       </div>
                       <div className="flex flex-wrap gap-1.5">
-                        {latestEvaluation.matchedConcepts.map((concept) => (
+                        {latestEvaluation.matchedConcepts.map((concept, idx) => (
                           <span
-                            key={concept}
+                            key={`${concept}-${idx}`}
                             className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"
                           >
                             ✓ {concept}
@@ -3004,11 +3034,12 @@ export function LiveInterviewArena({
 
           <button
             type="button"
+            disabled={loadingRoadmap}
             onClick={() => void fetchRoadmap()}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/90 text-[#1d1d1f] border border-black/10 hover:bg-white transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/90 text-[#1d1d1f] border border-black/10 hover:bg-white transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <RotateCcw className="w-3 h-3" />
-            <span>Refresh Progress</span>
+            <RotateCcw className={`w-3 h-3 ${loadingRoadmap ? "animate-spin" : ""}`} />
+            <span>{loadingRoadmap ? "Refreshing..." : "Refresh Progress"}</span>
           </button>
         </div>
 
@@ -3165,6 +3196,26 @@ export function LiveInterviewArena({
       )}
 
       {/* 6-Stage Progressive Bento Grid */}
+      {loadingRoadmap && recentSessions.length === 0 && stages.every((s) => !s.completed && s.bestScore === 0) ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 min-w-0">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div
+              key={`stage-skeleton-${idx}`}
+              className="bento-card rounded-3xl p-5 space-y-4 animate-pulse"
+            >
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="space-y-2 flex-1">
+                  <div className="h-5 w-24 bg-black/[0.06] rounded-full" />
+                  <div className="h-4 w-3/4 bg-black/[0.08] rounded-md" />
+                </div>
+                <div className="w-11 h-11 rounded-2xl bg-black/[0.06]" />
+              </div>
+              <div className="h-12 w-full bg-black/[0.05] rounded-xl" />
+              <div className="h-9 w-full bg-black/[0.08] rounded-full" />
+            </div>
+          ))}
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 min-w-0">
         {stages.map((stage) => {
           const isPro = stage.isProLevel || stage.level === 6;
@@ -3311,6 +3362,7 @@ export function LiveInterviewArena({
           );
         })}
       </div>
+      )}
 
       {/* Recent Interview Sessions History Strip */}
       <div className="bento-card rounded-3xl p-5 space-y-3 min-w-0">
@@ -3343,16 +3395,16 @@ export function LiveInterviewArena({
               type="button"
               onClick={() => handleStartStage(1)}
               disabled={startingLevel !== null}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-50 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-50 transition cursor-pointer disabled:opacity-60"
             >
-              <span>🎙️ Launch Level 1</span>
+              <span>{startingLevel === 1 ? "Launching Level 1..." : "🎙️ Launch Level 1"}</span>
             </button>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 min-w-0">
-            {recentSessions.map((sess) => (
+            {recentSessions.map((sess, idx) => (
               <div
-                key={sess.id}
+                key={`${sess.id}-${sess.level}-${idx}`}
                 className="rounded-2xl bg-[#f5f5f7]/80 border border-black/[0.07] px-3.5 py-2.5 flex items-center justify-between gap-3 min-w-0"
               >
                 <div className="min-w-0 space-y-0.5">

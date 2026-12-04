@@ -15,38 +15,44 @@ import { getUpiMerchantConfig } from "@/lib/upi-gateway";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const user = await getCurrentUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  try {
+    const user = await getCurrentUser();
+    if (!user) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
+    const subscription = getUserSubscription(user.id);
+    const invoices = listUserInvoices(user.id);
+
+    const upiConfig = getUpiMerchantConfig();
+
+    return NextResponse.json({
+      ok: true,
+      candidateTrack: subscription.candidateTrack,
+      subscription,
+      plans: WORKING_PRO_PLANS,
+      workingProPlans: WORKING_PRO_PLANS,
+      studentPlan: SUBSCRIPTION_PLANS.student_full_access,
+      allPlans: Object.values(SUBSCRIPTION_PLANS),
+      invoices,
+      paymentGateways: {
+        upiReady: true,
+        upiQrGateway: true,
+        merchantVpa: upiConfig.vpa,
+        merchantName: upiConfig.merchantName,
+        cardReady: true,
+        razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID),
+      },
+    });
+  } catch (err) {
+    console.error("[API /api/subscription GET] Error:", err);
+    return NextResponse.json({ error: "Failed to load subscription" }, { status: 500 });
   }
-
-  const subscription = getUserSubscription(user.id);
-  const invoices = listUserInvoices(user.id);
-
-  const upiConfig = getUpiMerchantConfig();
-
-  return NextResponse.json({
-    ok: true,
-    candidateTrack: subscription.candidateTrack,
-    subscription,
-    plans: WORKING_PRO_PLANS,
-    workingProPlans: WORKING_PRO_PLANS,
-    studentPlan: SUBSCRIPTION_PLANS.student_full_access,
-    allPlans: Object.values(SUBSCRIPTION_PLANS),
-    invoices,
-    paymentGateways: {
-      upiReady: true,
-      upiQrGateway: true,
-      merchantVpa: upiConfig.vpa,
-      merchantName: upiConfig.merchantName,
-      cardReady: true,
-      razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID),
-    },
-  });
 }
 
 export async function PATCH(request: Request) {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
@@ -88,4 +94,8 @@ export async function PATCH(request: Request) {
         ? "Switched to Graduating / Passout Student Mode — 100% Full Access (₹0) active!"
         : `Switched to Working Professional Mode (${subscription.plan.name}).`,
   });
+  } catch (err) {
+    console.error("[API /api/subscription PATCH] Error:", err);
+    return NextResponse.json({ error: "Failed to update subscription track" }, { status: 500 });
+  }
 }

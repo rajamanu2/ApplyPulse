@@ -6,7 +6,8 @@ import { getStudentProfileById, scoreHrContactForStudent } from "@/lib/job-engin
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -69,4 +70,8 @@ export async function GET(request: Request) {
   contacts.sort((a, b) => b.match_score - a.match_score || b.id - a.id);
 
   return NextResponse.json({ contacts, total: contacts.length });
+  } catch (err) {
+    console.error("[API /api/hr-contacts GET] Error:", err);
+    return NextResponse.json({ error: "Failed to load HR contacts" }, { status: 500 });
+  }
 }

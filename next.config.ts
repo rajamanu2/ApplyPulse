@@ -40,7 +40,8 @@ const nextConfig: NextConfig = {
           destination: "/api/blocked",
         },
         {
-          source: "/:path*",
+          source:
+            "/:path((?!api/scheduler/run(?:/|$)|api/payments/upi/webhook(?:/|$)|api/health(?:/|$)).*)?",
           has: [
             {
               type: "header",

@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rate-limit";
 import {
   listHackathonsForUser,
   syncGlobalHackathonsFromApis,
@@ -38,7 +39,13 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
       }
       if (user.role !== "admin") {
-        return NextResponse.json({ ok: false, error: "Admin access required" }, { status: 403 });
+        const limit = checkRateLimit(`hackathons-sync:${user.id}`, 3, 60_000);
+        if (!limit.allowed) {
+          return NextResponse.json(
+            { ok: false, error: "Rate limit exceeded. Please wait a minute before syncing again." },
+            { status: 429 }
+          );
+        }
       }
     }
 

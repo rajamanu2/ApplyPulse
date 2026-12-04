@@ -126,7 +126,8 @@ function computeStudentAtsDiagnostics(input: {
 }
 
 export async function GET(request: Request) {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -757,4 +758,11 @@ export async function GET(request: Request) {
     recentRuns,
     recentApplications: filteredApps.slice(0, 200),
   });
+  } catch (err) {
+    console.error("[API /api/admin/overview GET] Error:", err);
+    return NextResponse.json(
+      { error: "Failed to load admin overview" },
+      { status: 500 }
+    );
+  }
 }

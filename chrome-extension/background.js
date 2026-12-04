@@ -77,7 +77,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     if (
       pending &&
       Date.now() - Number(pending.savedAt || 0) < 45000 &&
-      !/student-job-portal-kappa\.vercel\.app|localhost:3000/i.test(tab.url)
+      !/applypulse\.in|[a-z0-9-]+\.vercel\.app|localhost:\d+|127\.0\.0\.1:\d+/i.test(tab.url)
     ) {
       job = pending;
       await setTabJob(tabId, job);
@@ -159,8 +159,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (
           t.id &&
           t.url &&
-          (/student-job-portal-kappa\.vercel\.app/i.test(t.url) ||
-            /localhost:3000/i.test(t.url))
+          /applypulse\.in|[a-z0-9-]+\.vercel\.app|localhost:\d+|127\.0\.0\.1:\d+/i.test(
+            t.url
+          )
         ) {
           try {
             await chrome.tabs.sendMessage(t.id, {
@@ -176,6 +177,60 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await removeTabJob(sender.tab.id);
       }
       sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (message.type === "APPLYPULSE_SYNC_LINKEDIN_TO_PORTAL") {
+    (async () => {
+      const payload = message.payload || {};
+      const allTabs = await chrome.tabs.query({});
+      const portalTabs = allTabs.filter(
+        (t) =>
+          t.id &&
+          t.url &&
+          /applypulse\.in|[a-z0-9-]+\.vercel\.app|localhost:\d+|127\.0\.0\.1:\d+/i.test(
+            t.url
+          )
+      );
+
+      if (portalTabs.length > 0) {
+        let relayed = false;
+        for (const t of portalTabs) {
+          try {
+            await chrome.tabs.sendMessage(t.id, {
+              type: "APPLYPULSE_RELAY_LINKEDIN_SYNC",
+              payload,
+            });
+            relayed = true;
+          } catch {
+            // ignore unreachable tab
+          }
+        }
+        if (relayed) {
+          const targetTab = portalTabs[0];
+          if (targetTab && targetTab.id) {
+            await chrome.tabs.update(targetTab.id, { active: true });
+          }
+          sendResponse({ ok: true, mode: "relayed" });
+          return;
+        }
+      }
+
+      const compactPayload = {
+        publicUrl: payload.publicUrl || "",
+        rawText: String(payload.rawText || "").slice(0, 9000),
+        livePayload: payload.livePayload || {},
+      };
+      const bytes = new TextEncoder().encode(JSON.stringify(compactPayload));
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      const encoded = encodeURIComponent(btoa(bin));
+      await chrome.tabs.create({
+        url: `https://applypulse.in/?linkedin_sync=${encoded}`,
+        active: true,
+      });
+      sendResponse({ ok: true, mode: "opened_portal" });
     })();
     return true;
   }

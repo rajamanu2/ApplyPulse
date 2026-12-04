@@ -233,6 +233,7 @@ export function UniversalAutofillCard({
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedCoverLetter, setCopiedCoverLetter] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [showCodePreview, setShowCodePreview] = useState(false);
   const [showSandbox, setShowSandbox] = useState(false);
   const [isEditingCoverLetter, setIsEditingCoverLetter] = useState(false);
@@ -285,34 +286,66 @@ export function UniversalAutofillCard({
     }
   }, [bookmarkletHref]);
 
-  const copyTextSafely = async (text: string) => {
+  const copyTextSafely = async (text: string): Promise<boolean> => {
     try {
-      await navigator.clipboard.writeText(text);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
     } catch {
+      // Fallback to execCommand below
+    }
+    try {
       const textarea = document.createElement("textarea");
       textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
       document.body.appendChild(textarea);
       textarea.select();
-      document.execCommand("copy");
+      const ok = document.execCommand("copy");
       document.body.removeChild(textarea);
+      return ok;
+    } catch {
+      return false;
     }
   };
 
+  const reportCopyError = () => {
+    setCopyError("Clipboard access was blocked by your browser. Please copy the text manually.");
+    setTimeout(() => setCopyError(null), 3500);
+  };
+
   const handleCopyBookmarklet = async () => {
-    await copyTextSafely(bookmarkletHref);
+    const ok = await copyTextSafely(bookmarkletHref);
+    if (!ok) {
+      reportCopyError();
+      return;
+    }
+    setCopyError(null);
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 2600);
   };
 
   const handleCopyCoverLetter = async () => {
-    await copyTextSafely(activeCoverLetter);
+    const ok = await copyTextSafely(activeCoverLetter);
+    if (!ok) {
+      reportCopyError();
+      return;
+    }
+    setCopyError(null);
     setCopiedCoverLetter(true);
     setTimeout(() => setCopiedCoverLetter(false), 2600);
   };
 
   const handleCopyField = async (label: string, value: string) => {
     if (!value) return;
-    await copyTextSafely(value);
+    const ok = await copyTextSafely(value);
+    if (!ok) {
+      reportCopyError();
+      return;
+    }
+    setCopyError(null);
     setCopiedField(label);
     setTimeout(() => {
       setCopiedField((prev) => (prev === label ? null : prev));
@@ -429,6 +462,15 @@ export function UniversalAutofillCard({
           </button>
         </div>
       </div>
+
+      {copyError && (
+        <div
+          role="alert"
+          className="rounded-2xl bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs font-semibold text-rose-800"
+        >
+          {copyError}
+        </div>
+      )}
 
       {/* Supported ATS Badges */}
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">

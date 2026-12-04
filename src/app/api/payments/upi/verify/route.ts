@@ -69,15 +69,21 @@ export async function POST(request: Request) {
       message: `${plan.name} activated via UPI QR (UTR ${verified.utrNumber})! GST Invoice ${activation.invoiceNo} generated.`,
     });
   } catch (err) {
+    const msg =
+      err instanceof Error
+        ? err.message
+        : "Unable to verify UPI UTR. Please check your 12-digit UTR number.";
+    const status = /not found/i.test(msg)
+      ? 404
+      : /already verified|already activated|already used/i.test(msg)
+        ? 409
+        : 400;
     return NextResponse.json(
       {
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : "Unable to verify UPI UTR. Please check your 12-digit UTR number.",
+        error: msg,
       },
-      { status: 400 }
+      { status }
     );
   }
 }

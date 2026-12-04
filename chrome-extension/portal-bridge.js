@@ -53,5 +53,15 @@
         window.location.origin
       );
     }
+    if (message && message.type === "APPLYPULSE_RELAY_LINKEDIN_SYNC") {
+      window.postMessage(
+        {
+          source: "applypulse-extension",
+          type: "APPLYPULSE_LINKEDIN_SYNC_DATA",
+          payload: message.payload || {},
+        },
+        window.location.origin
+      );
+    }
   });
 })();

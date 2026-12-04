@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "framer-motion";
 import { AlertCircle, CheckCircle2, X, Zap } from "lucide-react";
 
@@ -39,6 +39,7 @@ interface ClickRipple {
   y: number;
   color: string;
   label: string;
+  createdAt: number;
 }
 
 const AGENT_ROSTER = [
@@ -144,6 +145,11 @@ export function AgentSwarmOverlay({
   const [ripples, setRipples] = useState<ClickRipple[]>([]);
   const [appliedCounter, setAppliedCounter] = useState(0);
   const [simProgress, setSimProgress] = useState(0);
+  const targetsRef = useRef(targets);
+
+  useEffect(() => {
+    targetsRef.current = targets;
+  }, [targets]);
 
   const isCompleted = typeof completedCount === "number";
   const hasError = Boolean(errorMessage && errorMessage.trim());
@@ -206,13 +212,15 @@ export function AgentSwarmOverlay({
     setAgents(initial);
 
     let step = 0;
-    const pool: SwarmTargetItem[] =
-      targets.length > 0
-        ? targets
-        : [{ company: "Matched Portal Drives", role: "Resume-Tailored Role" }];
 
     const hopInterval = setInterval(() => {
       step++;
+      const now = Date.now();
+      const currentTargets = targetsRef.current;
+      const pool: SwarmTargetItem[] =
+        currentTargets.length > 0
+          ? currentTargets
+          : [{ company: "Matched Portal Drives", role: "Resume-Tailored Role" }];
       const minX = window.innerWidth >= 1024 ? 295 : 10;
       const domBoxes = Array.from(
         document.querySelectorAll(
@@ -260,11 +268,12 @@ export function AgentSwarmOverlay({
           const shouldClick = (step + idx) % 2 === 0;
           if (shouldClick) {
             newRipples.push({
-              id: Date.now() + idx + Math.random(),
+              id: now + idx + Math.random(),
               x: nextX,
               y: nextY,
               color: ag.color,
               label: `Matching → ${item.company}`,
+              createdAt: now,
             });
           }
 
@@ -282,12 +291,15 @@ export function AgentSwarmOverlay({
 
       if (newRipples.length > 0) {
         setAppliedCounter((c) => c + newRipples.length * 2);
-        setRipples((prev) => [...prev.slice(-10), ...newRipples]);
       }
+      setRipples((prev) => {
+        const activeRipples = prev.filter((r) => now - r.createdAt < 950);
+        return [...activeRipples.slice(-10), ...newRipples];
+      });
     }, 850);
 
     return () => clearInterval(hopInterval);
-  }, [overlayOpen, targets]);
+  }, [overlayOpen]);
 
   return (
     <AnimatePresence>

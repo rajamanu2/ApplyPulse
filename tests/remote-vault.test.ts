@@ -52,6 +52,25 @@ describe("Persistent Profile & Remote Vault Snapshot", () => {
       // Mark smtp_verified = 1 as smtp-test / gmail-connect would
       db.prepare("UPDATE student_profiles SET smtp_verified = 1 WHERE user_id = ?").run(userId);
 
+      // Seed subscription, interview progress, verified application, and inbox message
+      db.prepare(
+        `INSERT INTO subscriptions (user_id, plan_id, status, price_inr, job_apply_limit, hr_outreach_limit, payment_method)
+         VALUES (?, 'starter_899', 'active', 899, 150, 50, 'upi')
+         ON CONFLICT(user_id) DO UPDATE SET plan_id = 'starter_899', price_inr = 899, job_apply_limit = 150, hr_outreach_limit = 50`
+      ).run(userId);
+      db.prepare(
+        `INSERT INTO interview_stage_progress (user_id, candidate_track, target_role, level, unlocked, completed, best_score, attempts)
+         VALUES (?, 'working_professional', 'Backend Engineer', 1, 1, 1, 88, 1)`
+      ).run(userId);
+      db.prepare(
+        `INSERT INTO applications (student_id, company, role_title, channel, match_score, status, verified_submission)
+         VALUES (?, 'VaultCorp', 'Backend Engineer', 'hr_email', 92, 'applied', 1)`
+      ).run(userId);
+      db.prepare(
+        `INSERT INTO gmail_messages (student_id, message_id, from_email, company, subject, snippet, body_text, category, is_unread, source_type, received_at)
+         VALUES (?, 'uid-vault-1', 'hr@vaultcorp.test', 'VaultCorp', 'Interview Invite', 'Next steps', 'Let us schedule R1.', 'interview', 0, 'portal_logged', '2026-12-01T10:00:00Z')`
+      ).run(userId);
+
       // Verify GET /api/student/vault-sync exposes SMTP & onboarding flags
       const vaultRes = await rt.withJar(jar, () => vaultMod.GET());
       assert.equal(vaultRes.status, 200);
@@ -70,7 +89,11 @@ describe("Persistent Profile & Remote Vault Snapshot", () => {
       assert.equal(snapshot.profile?.smtp_verified, 1);
       assert.ok(String(snapshot.profile?.smtp_pass || "").length > 10);
 
-      // Wipe user & profile from local SQLite (simulating cold serverless container)
+      // Wipe user, profile & related tables from local SQLite (simulating cold serverless container)
+      db.prepare("DELETE FROM gmail_messages WHERE student_id = ?").run(userId);
+      db.prepare("DELETE FROM applications WHERE student_id = ?").run(userId);
+      db.prepare("DELETE FROM interview_stage_progress WHERE user_id = ?").run(userId);
+      db.prepare("DELETE FROM subscriptions WHERE user_id = ?").run(userId);
       db.prepare("DELETE FROM student_profiles WHERE user_id = ?").run(userId);
       db.prepare("DELETE FROM users WHERE id = ?").run(userId);
 
@@ -94,6 +117,28 @@ describe("Persistent Profile & Remote Vault Snapshot", () => {
         "PostgreSQL",
         "Next.js",
       ]);
+
+      const restoredSub = db
+        .prepare("SELECT plan_id, status FROM subscriptions WHERE user_id = ? AND status = 'active' LIMIT 1")
+        .get(restoredId) as { plan_id: string; status: string } | undefined;
+      assert.equal(restoredSub?.plan_id, "starter_899");
+
+      const restoredIv = db
+        .prepare("SELECT completed, best_score FROM interview_stage_progress WHERE user_id = ? AND level = 1")
+        .get(restoredId) as { completed: number; best_score: number } | undefined;
+      assert.equal(restoredIv?.completed, 1);
+      assert.equal(restoredIv?.best_score, 88);
+
+      const restoredApp = db
+        .prepare("SELECT company, verified_submission FROM applications WHERE student_id = ? AND company = 'VaultCorp'")
+        .get(restoredId) as { company: string; verified_submission: number } | undefined;
+      assert.equal(restoredApp?.verified_submission, 1);
+
+      const restoredMsg = db
+        .prepare("SELECT subject, is_unread FROM gmail_messages WHERE student_id = ? AND message_id = 'uid-vault-1'")
+        .get(restoredId) as { subject: string; is_unread: number } | undefined;
+      assert.equal(restoredMsg?.subject, "Interview Invite");
+      assert.equal(restoredMsg?.is_unread, 0);
     } finally {
       await rt.cleanup();
     }
@@ -114,6 +159,92 @@ describe("Persistent Profile & Remote Vault Snapshot", () => {
       assert.equal(res.isJobRelated, false);
       assert.equal(res.excluded, true);
       assert.equal(res.exclusionReason, "delivery_bounce_ndr");
+    } finally {
+      await rt.cleanup();
+    }
+  });
+
+  test("Spaced 16-char Gmail App Password normalizes, verifies via smtp-test, and preserves smtp_verified=1 on re-save", async () => {
+    const rt = new PortalTestRuntime();
+    try {
+      const jar = rt.createJar();
+      const reg = await rt.registerStudent(jar, {
+        email: "spaced.apppass@test.local",
+        password: "Password123!",
+        full_name: "Spaced AppPass User",
+      });
+      assert.equal(reg.status, 201);
+      const userId = Number((reg.data.user as { id: number }).id);
+
+      const profMod = await rt.importMod<typeof import("@/app/api/student/profile/route")>(
+        "@/app/api/student/profile/route"
+      );
+      const smtpTestMod = await rt.importMod<typeof import("@/app/api/student/smtp-test/route")>(
+        "@/app/api/student/smtp-test/route"
+      );
+      const cryptoMod = await rt.importMod<typeof import("@/lib/crypto")>("@/lib/crypto");
+      const db = await rt.getDb();
+
+      // 1. Save spaced 16-char Gmail App Password
+      const saveRes = await rt.withJar(jar, () =>
+        profMod.PATCH(
+          rt.jsonRequest("/api/student/profile", "PATCH", {
+            smtp_user: "spaced.apppass@gmail.com",
+            smtp_pass: "abcd efgh ijkl mnop",
+          })
+        )
+      );
+      assert.equal(saveRes.status, 200);
+      const saveData = (await saveRes.json()) as {
+        profile: { has_smtp_pass?: boolean; smtp_user?: string };
+      };
+      assert.equal(saveData.profile.has_smtp_pass, true);
+      assert.equal(saveData.profile.smtp_user, "spaced.apppass@gmail.com");
+
+      const row1 = db
+        .prepare("SELECT smtp_pass, smtp_verified FROM student_profiles WHERE user_id = ?")
+        .get(userId) as { smtp_pass: string; smtp_verified: number };
+      assert.equal(cryptoMod.decryptSecret(row1.smtp_pass), "abcdefghijklmnop");
+
+      // 2. Verify via POST /api/student/smtp-test -> sets smtp_verified = 1
+      const testRes1 = await rt.withJar(jar, () => smtpTestMod.POST());
+      assert.equal(testRes1.status, 200);
+
+      const rowAfterTest = db
+        .prepare("SELECT smtp_verified FROM student_profiles WHERE user_id = ?")
+        .get(userId) as { smtp_verified: number };
+      assert.equal(rowAfterTest.smtp_verified, 1);
+
+      // 3. Re-save same Gmail (different case) + spaced App Password -> must preserve smtp_verified = 1
+      const resaveSame = await rt.withJar(jar, () =>
+        profMod.PATCH(
+          rt.jsonRequest("/api/student/profile", "PATCH", {
+            smtp_user: "SPACED.APPPASS@gmail.com",
+            smtp_pass: "abcd-efgh-ijkl-mnop",
+          })
+        )
+      );
+      assert.equal(resaveSame.status, 200);
+
+      // 4. Re-save unrelated profile field without smtp_pass -> must preserve smtp_pass & smtp_verified = 1
+      const resaveOther = await rt.withJar(jar, () =>
+        profMod.PATCH(
+          rt.jsonRequest("/api/student/profile", "PATCH", {
+            headline: "Staff Platform Engineer",
+          })
+        )
+      );
+      assert.equal(resaveOther.status, 200);
+
+      const rowAfterResave = db
+        .prepare("SELECT smtp_pass, smtp_verified FROM student_profiles WHERE user_id = ?")
+        .get(userId) as { smtp_pass: string; smtp_verified: number };
+      assert.equal(cryptoMod.decryptSecret(rowAfterResave.smtp_pass), "abcdefghijklmnop");
+      assert.equal(rowAfterResave.smtp_verified, 1);
+
+      // 5. POST /api/student/smtp-test still works cleanly
+      const testRes2 = await rt.withJar(jar, () => smtpTestMod.POST());
+      assert.equal(testRes2.status, 200);
     } finally {
       await rt.cleanup();
     }

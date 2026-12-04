@@ -553,6 +553,74 @@ const SKILL_ALIAS_MAP: Record<string, string> = {
   "rest api": "REST API",
 };
 
+export function isSectionHeadingLike(value: string): boolean {
+  const clean = (value || "")
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[:\-–—|]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!clean || clean.length > 75) return false;
+  if (
+    /^(?:professional\s+summary|summary|about|profile\s+summary|career\s+objective|objective|professional\s+experience|work\s+experience|relevant\s+experience|experience\s+summary|experience|employment\s+history|work\s+history|career\s+history|employment|internship\s+experience|internships?|projects?|academic\s+projects?|key\s+projects?|personal\s+projects?|capstone\s+projects?|selected\s+projects?|education|academic\s+background|academics|educational\s+qualifications?|academic\s+qualifications?|qualifications|certifications?|licenses?\s*(?:&|and)\s*certifications?|credentials?|technical\s+skills|skills|top\s+skills|core\s+skills|key\s+skills|skills\s*(?:&|and)\s*tools|core\s+competencies|tools\s*(?:&|and)\s*technologies|achievements|awards|honors?\s*(?:&|and|-)\s*awards?|publications?|volunteering|declaration|languages|hobbies|interests|references|contact)$/.test(
+      clean
+    )
+  ) {
+    return true;
+  }
+  // Catch custom headings like "AI & AGENTIC AI PROJECTS", "CLOUD & DEVOPS PROJECTS", "SALESFORCE SKILLS"
+  if (
+    clean.split(/\s+/).length <= 6 &&
+    /(?:^|\s)(?:projects|skills|certifications|achievements|competencies|technologies|responsibilities|highlights)$/.test(
+      clean
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isSkillListLike(value: string): boolean {
+  const clean = (value || "").replace(/\s+/g, " ").trim();
+  if (!clean) return false;
+  if (/^(?:skills|tech\s*stack|technologies|tools|core\s+skills)\s*:/i.test(clean)) return true;
+  const commaCount = (clean.match(/,/g) || []).length;
+  // Multiple commas (e.g. "API, Git, Azure DevOps") indicate a skill/tool list, not a job title
+  if (commaCount >= 2) return true;
+  // Single comma with short tech tokens and no genuine role noun
+  if (commaCount === 1) {
+    const hasGenuineRoleNoun =
+      /\b(developer|engineer|administrator|admin|analyst|architect|consultant|scientist|intern|trainee|lead|specialist|manager|associate|designer|tester|sdet|sde|sre|scrum\s+master)\b/i.test(
+        clean
+      );
+    if (!hasGenuineRoleNoun) return true;
+  }
+  return false;
+}
+
+export function isValidCompanyName(value: string): boolean {
+  const clean = (value || "").replace(/\s+/g, " ").trim();
+  if (!clean || clean.length < 2 || clean.length > 80) return false;
+  if (isCorruptedFieldValue(clean) || isSectionHeadingLike(clean) || isSkillListLike(clean)) {
+    return false;
+  }
+  if (/^Page\s+\d+\s+of\s+\d+$/i.test(clean)) return false;
+  if (/^(?:full-time|part-time|internship|contract|freelance|self-employed)$/i.test(clean)) {
+    return false;
+  }
+  return true;
+}
+
+export function isValidJobTitle(value: string): boolean {
+  const clean = (value || "").replace(/\s+/g, " ").trim();
+  if (!clean || clean.length < 2 || clean.length > 90) return false;
+  if (isCorruptedFieldValue(clean) || isSectionHeadingLike(clean) || isSkillListLike(clean)) {
+    return false;
+  }
+  if (/^Page\s+\d+\s+of\s+\d+$/i.test(clean)) return false;
+  return true;
+}
+
 export function normalizeAndDedupeSkills(skills: string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -1267,7 +1335,7 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.replace(/^[•▪◦\-*]\s*/, "").replace(/\s+/g, " ").trim())
-    .filter((l) => l.length > 1);
+    .filter((l) => l.length > 1 && !/^Page\s+\d+\s+of\s+\d+$/i.test(l));
 
   const fullName = extractTopHeaderName(lines);
 
@@ -1288,19 +1356,49 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
   const roleKeywordRe =
     /\b(developer|engineer|administrator|admin|analyst|architect|consultant|scientist|intern|trainee|lead|specialist|manager|associate|designer|tester|sdet|sde|devops|sre|scrum\s+master|product\s+owner|full[- ]?stack|front[- ]?end|back[- ]?end)\b/i;
 
-  // Extract headline from top lines (prefer role/title lines, avoid pure education-only lines)
+  // Extract headline from top lines (prefer role/title lines, avoid pure education-only lines and LinkedIn PDF sidebar sections)
   let headline = "";
   let fallbackEduHeadline = "";
-  for (const ln of lines.slice(0, 12)) {
-    if (fullName && ln.toLowerCase() === fullName.toLowerCase()) continue;
+  let inSidebarSection = false;
+  for (const ln of lines.slice(0, 40)) {
+    if (fullName && ln.toLowerCase() === fullName.toLowerCase()) {
+      inSidebarSection = false;
+      continue;
+    }
     const normHead = normalizeSectionHeading(ln);
+    if (
+      /^(contact|top\s+skills|skills|technical\s+skills|certifications?|licenses?\s*(?:&|and)\s*certifications?|languages|honors?\s*(?:&|and|-)\s*awards?|publications?)$/.test(
+        normHead
+      )
+    ) {
+      inSidebarSection = true;
+      continue;
+    }
+    if (
+      /^(professional\s+summary|summary|about|objective|career\s+objective|experience|work\s+experience|professional\s+experience|education)$/.test(
+        normHead
+      )
+    ) {
+      if (normHead === "experience" || normHead === "education") break;
+      inSidebarSection = false;
+      continue;
+    }
+    if (inSidebarSection) {
+      // LinkedIn PDF main column starts with Full Name + Headline after sidebar sections
+      if (
+        ln.includes("|") &&
+        roleKeywordRe.test(ln) &&
+        !/^https?:\/\//i.test(ln)
+      ) {
+        headline = ln;
+        break;
+      }
+      continue;
+    }
     if (
       ln.length >= 8 &&
       ln.length <= 145 &&
-      !/@|https?:\/\/|linkedin\.com|github\.com|^\+?\d[\d\s-]{7,}/i.test(ln) &&
-      !/^(professional\s+summary|summary|about|objective|career\s+objective|experience|work\s+experience|professional\s+experience|education|projects|skills|technical\s+skills|certifications)$/.test(
-        normHead
-      )
+      !/@|https?:\/\/|linkedin\.com|github\.com|^\+?\d[\d\s-]{7,}/i.test(ln)
     ) {
       if (roleKeywordRe.test(ln)) {
         headline = ln;
@@ -1338,9 +1436,10 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
     }
     if (
       ln.length <= 65 &&
-      /^(?:projects?|academic\s+projects?|key\s+projects?|personal\s+projects?|capstone\s+projects?|selected\s+projects?)$/.test(
+      (/^(?:projects?|academic\s+projects?|key\s+projects?|personal\s+projects?|capstone\s+projects?|selected\s+projects?)$/.test(
         norm
-      )
+      ) ||
+        (norm.split(/\s+/).length <= 6 && /\bprojects?$/.test(norm)))
     ) {
       activeSection = "projects";
       continue;
@@ -1356,9 +1455,10 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
     }
     if (
       ln.length <= 65 &&
-      /^(?:certifications?|licenses?\s*(?:&|and)\s*certifications?|credentials?|technical\s+skills|skills|core\s+skills|key\s+skills|skills\s*(?:&|and)\s*tools|core\s+competencies|achievements|awards|honors?\s*(?:&|and)\s*awards?|declaration|languages|hobbies|interests|references)$/.test(
+      (/^(?:certifications?|licenses?\s*(?:&|and)\s*certifications?|credentials?|technical\s+skills|skills|core\s+skills|key\s+skills|skills\s*(?:&|and)\s*tools|core\s+competencies|tools\s*(?:&|and)\s*technologies|achievements|awards|honors?\s*(?:&|and|-)\s*awards?|declaration|languages|hobbies|interests|references)$/.test(
         norm
-      )
+      ) ||
+        (norm.split(/\s+/).length <= 6 && /\b(?:skills|certifications|competencies|technologies)$/.test(norm)))
     ) {
       activeSection = "other";
       continue;
@@ -1368,13 +1468,23 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
       experienceLines.push(ln);
 
       if (!currentCompany && !currentDesignation) {
+        const stripTrailingDateSpan = (s: string) =>
+          s
+            .replace(
+              /\s*[|,(]?\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)\s*(?:Present|Current|Now|Ongoing|Till\s*Date|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2})(?:\s*(?:\([^)]+\)|·\s*\d+\s*(?:yrs?|mos?)[^|]*))?\)?\s*$/i,
+              ""
+            )
+            .trim();
+
         // Strip trailing date spans from candidate role/company lines before matching
-        const lnNoDate = ln
-          .replace(
-            /\s*[|,(]?\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)\s*(?:Present|Current|Now|Ongoing|Till\s*Date|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2})\)?\s*$/i,
-            ""
-          )
-          .trim();
+        const lnNoDate = stripTrailingDateSpan(ln);
+
+        const isValidCompanyCand = (c: string) =>
+          isValidCompanyName(c) &&
+          !/^(developed|built|designed|implemented|led|managed|created|worked|responsible|architected|collaborated|experience|work\s+experience|professional\s+experience)$/i.test(
+            c
+          ) &&
+          !/[.!?]$/.test(c);
 
         // Pattern A: "Senior Software Engineer | Acme Corp" or "Senior Developer — Infosys"
         const pipeOrDash = lnNoDate.match(
@@ -1385,11 +1495,13 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
           const right = pipeOrDash[2].replace(/\s*\((?:19|20)\d{2}[^)]*\)\s*$/, "").trim();
           if (
             roleKeywordRe.test(left) &&
+            isValidJobTitle(left) &&
+            isValidCompanyCand(right) &&
             !/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d|full-time|part-time)/i.test(right)
           ) {
             currentDesignation = left;
             currentCompany = right;
-          } else if (roleKeywordRe.test(right)) {
+          } else if (roleKeywordRe.test(right) && isValidJobTitle(right) && isValidCompanyCand(left)) {
             currentCompany = left;
             currentDesignation = right;
           }
@@ -1399,34 +1511,38 @@ export function extractStructuredFieldsFromResume(text: string): ExtractedResume
             /^([A-Z][A-Za-z0-9 &.,'()-]{1,55})\s*·\s*(Full-time|Internship|Contract|Part-time)/i
           );
           if (dotCompany && i >= 1) {
-            currentCompany = dotCompany[1].trim();
-            currentDesignation = lines[i - 1].slice(0, 65);
+            const candComp = dotCompany[1].trim();
+            const candDesig = lines[i - 1].slice(0, 65);
+            if (isValidCompanyCand(candComp) && isValidJobTitle(candDesig)) {
+              currentCompany = candComp;
+              currentDesignation = candDesig;
+            }
           } else if (
-            // Pattern C: Multi-line header: Role on line i, Company on line i+1
+            // Pattern C: Multi-line header: Role on line i, Company on line i+1 (Resume) OR Company on line i-1, Role on line i, Date on line i+1 (LinkedIn PDF)
             lnNoDate.length >= 6 &&
             lnNoDate.length <= 68 &&
             roleKeywordRe.test(lnNoDate) &&
+            isValidJobTitle(lnNoDate) &&
             !/[.!?]$/.test(lnNoDate) &&
             lnNoDate.split(/\s+/).length <= 8
           ) {
-            const nextLn = (lines[i + 1] || "")
-              .replace(
-                /\s*[|,(]?\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)\s*(?:Present|Current|Now|Ongoing|Till\s*Date|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2})\)?\s*$/i,
-                ""
-              )
+            const nextLnRaw = lines[i + 1] || "";
+            const nextLn = stripTrailingDateSpan(nextLnRaw)
               .split(/\s*[|·]\s*/)[0]
               .trim();
-            if (
-              nextLn &&
-              nextLn.length >= 2 &&
-              nextLn.length <= 60 &&
-              !/^(developed|built|designed|implemented|led|managed|created|worked|responsible|architected|collaborated)/i.test(
-                nextLn
-              ) &&
-              !/[.!?]$/.test(nextLn)
-            ) {
+
+            if (isValidCompanyCand(nextLn)) {
               currentDesignation = lnNoDate;
               currentCompany = nextLn;
+            } else if (!nextLn && i >= 1) {
+              // LinkedIn PDF order: Company on lines[i - 1], Role on lines[i], Date on lines[i + 1]
+              const prevLn = stripTrailingDateSpan(lines[i - 1] || "")
+                .split(/\s*[|·]\s*/)[0]
+                .trim();
+              if (isValidCompanyCand(prevLn)) {
+                currentDesignation = lnNoDate;
+                currentCompany = prevLn;
+              }
             }
           }
         }

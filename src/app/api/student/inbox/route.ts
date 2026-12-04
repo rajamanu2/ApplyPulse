@@ -64,7 +64,8 @@ function normalizeReplyTone(raw?: string): AiReplyTone | undefined {
 }
 
 export async function GET() {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -158,6 +159,10 @@ export async function GET() {
       ...telemetry,
     },
   });
+  } catch (err) {
+    console.error("[API /api/student/inbox GET] Error:", err);
+    return NextResponse.json({ error: "Failed to load inbox" }, { status: 500 });
+  }
 }
 
 // PATCH marks a single message or all student inbox messages as read

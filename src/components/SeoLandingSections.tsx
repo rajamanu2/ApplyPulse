@@ -1,3 +1,5 @@
+"use client";
+
 import React from "react";
 import Link from "next/link";
 import {
@@ -19,7 +21,7 @@ import { MapaBrandFooter } from "./MapaBrandFooter";
 
 export function SeoLandingSections() {
   return (
-    <div id="top" className="w-full bg-white border-t border-black/5">
+    <div id="seo-sections" className="w-full bg-white border-t border-black/5">
       {/* Free ATS Checker SEO Magnet Banner */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 pt-14 pb-8">
         <div className="rounded-[28px] bg-gradient-to-r from-[#eef2ff] via-[#f5f3ff] to-[#ecfdf5] border border-black/5 p-7 sm:p-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
@@ -300,6 +302,10 @@ export function SeoLandingSections() {
               </div>
               <a
                 href="#top"
+                onClick={(e) => {
+                  e.preventDefault();
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
                 className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#1d1d1f] text-white py-2.5 px-4 text-xs font-semibold hover:bg-indigo-700 transition-colors no-underline"
               >
                 Get Started <ArrowRight className="w-3.5 h-3.5" />
@@ -377,12 +383,26 @@ export function SeoLandingSections() {
                 </Link>
               </li>
               <li>
-                <a href="#top" className="text-[#52525b] hover:text-indigo-700 no-underline">
+                <a
+                  href="#top"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
+                  className="text-[#52525b] hover:text-indigo-700 no-underline"
+                >
                   Student Full Access (₹0)
                 </a>
               </li>
               <li>
-                <a href="#top" className="text-[#52525b] hover:text-indigo-700 no-underline">
+                <a
+                  href="#top"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
+                  className="text-[#52525b] hover:text-indigo-700 no-underline"
+                >
                   Working Professionals Portal
                 </a>
               </li>

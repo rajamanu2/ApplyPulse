@@ -1,4 +1,23 @@
 const buckets = new Map<string, { count: number; resetAt: number }>();
+const MAX_BUCKETS = 2000;
+
+function pruneExpiredBuckets(now: number) {
+  if (buckets.size < 500) return;
+  for (const [k, entry] of buckets.entries()) {
+    if (entry.resetAt <= now) {
+      buckets.delete(k);
+    }
+  }
+  if (buckets.size > MAX_BUCKETS) {
+    const excess = buckets.size - MAX_BUCKETS;
+    let removed = 0;
+    for (const k of buckets.keys()) {
+      buckets.delete(k);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
+}
 
 export function checkRateLimit(
   key: string,
@@ -6,6 +25,7 @@ export function checkRateLimit(
   windowMs: number
 ): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now();
+  pruneExpiredBuckets(now);
   const current = buckets.get(key);
 
   if (!current || current.resetAt <= now) {
@@ -25,7 +45,11 @@ export function checkRateLimit(
 }
 
 export function getClientIp(request: Request): string {
+  const vercelIp = request.headers.get("x-vercel-forwarded-for");
+  if (vercelIp) return vercelIp.split(",")[0].trim();
+  const realIp = request.headers.get("x-real-ip");
+  if (realIp) return realIp.trim();
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) return forwarded.split(",")[0].trim();
-  return request.headers.get("x-real-ip") || "local";
+  return "local";
 }

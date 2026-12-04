@@ -273,11 +273,13 @@ export async function createUpiPaymentOrder(
   }
 
   const cleanPromo = (promoCode || "").trim().toUpperCase();
+  const freePromoCode = (process.env.PROMO_FREE_CODE || "").trim().toUpperCase();
   if (
     cleanPromo &&
     cleanPromo !== "APC350" &&
     cleanPromo !== "LAUNCH20" &&
-    cleanPromo !== "STUDENT_FULL_ACCESS"
+    cleanPromo !== "STUDENT_FULL_ACCESS" &&
+    (!freePromoCode || cleanPromo !== freePromoCode)
   ) {
     throw new Error(
       `Invalid promo code "${cleanPromo}". Valid codes: APC350 or LAUNCH20.`

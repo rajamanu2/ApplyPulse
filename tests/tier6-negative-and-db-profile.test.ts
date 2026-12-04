@@ -29,7 +29,7 @@ describe("Tier 6 — Negative Testing & Backend DB Profile Persistence (T6-01–
         password,
         full_name: "DB Persisted User",
       });
-      assert.equal(reg.status, 200);
+      assert.equal(reg.status, 201);
       const userId = Number((reg.data.user as { id: number }).id);
 
       // 1. Delete profile row to simulate legacy/missing row, then open profile (GET) -> auto-creates & saves in DB
@@ -144,7 +144,7 @@ describe("Tier 6 — Negative Testing & Backend DB Profile Persistence (T6-01–
         password: "Password123!",
         full_name: "User B",
       });
-      assert.equal(regB.status, 200);
+      assert.equal(regB.status, 201);
 
       const profMod = await rt.importMod<typeof import("@/app/api/student/profile/route")>(
         "@/app/api/student/profile/route"

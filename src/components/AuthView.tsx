@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { trackConversion } from "@/lib/analytics";
 import { motion } from "framer-motion";
 import {
   Briefcase,
@@ -303,6 +304,9 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
           "error"
         );
       } else {
+        if (mode === "register") {
+          trackConversion("sign_up", { candidate_track: candidateTrack });
+        }
         const displayName = data.user?.full_name || email.trim();
         notify(
           mode === "login"
@@ -925,11 +929,6 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
                               placeholder="e.g., Hyderabad, IIT Madras, Bengaluru, Remote"
                               className="w-full max-w-full min-w-0 rounded-xl editorial-input px-3 py-2 text-sm"
                             />
-                            <datalist id="hub-suggestions">
-                              {RN_CENTERS.map((c) => (
-                                <option key={c} value={c} />
-                              ))}
-                            </datalist>
                           </div>
                           <div className="min-w-0">
                             <label className="block text-xs font-semibold text-[#1d1d1f] mb-1">
@@ -1032,6 +1031,11 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
                         </div>
                       </>
                     )}
+                    <datalist id="hub-suggestions">
+                      {RN_CENTERS.map((c) => (
+                        <option key={c} value={c} />
+                      ))}
+                    </datalist>
                   </>
                 )}
 

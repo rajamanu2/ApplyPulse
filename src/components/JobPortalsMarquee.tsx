@@ -414,14 +414,17 @@ export function PortalLogoBadge({
 function PortalPill({
   platform,
   compact = false,
+  ariaHidden = false,
 }: {
   platform: JobPlatformMeta;
   compact?: boolean;
+  ariaHidden?: boolean;
 }) {
   const categoryLabel = CATEGORY_LABEL_MAP.get(platform.category) || "Job Portal";
 
   return (
     <div
+      aria-hidden={ariaHidden || undefined}
       title={`${platform.label} — ${categoryLabel}`}
       className={`portal-pill-card inline-flex items-center gap-2 rounded-full bg-white/95 border border-black/[0.08] shadow-2xs shrink-0 select-none ${
         compact ? "px-2.5 py-1.5" : "px-3 py-1.5"
@@ -469,6 +472,7 @@ export function HeroPortalTicker() {
               key={`${platform.id}-${idx}`}
               platform={platform}
               compact
+              ariaHidden={idx >= flagshipPortals.length}
             />
           ))}
         </div>
@@ -583,6 +587,7 @@ export function JobPortalsMarquee() {
                   <PortalPill
                     key={`${row.key}-${platform.id}-${idx}`}
                     platform={platform}
+                    ariaHidden={idx >= row.items.length}
                   />
                 ))}
               </div>

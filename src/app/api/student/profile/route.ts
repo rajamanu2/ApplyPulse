@@ -359,23 +359,29 @@ export async function PATCH(request: Request) {
       const normalizedSmtpUser = rawSmtpUser !== null ? rawSmtpUser.trim() : null;
       const rawSmtpPass = asOptionalString(body.smtp_pass);
       const effectiveHostForPass = (normalizedSmtpHost ?? prevHost).toLowerCase();
+      const effectiveUserForPass = (normalizedSmtpUser ?? prevUser).toLowerCase();
+      const isGmailSmtp =
+        effectiveHostForPass.includes("gmail") ||
+        effectiveUserForPass.endsWith("@gmail.com") ||
+        effectiveUserForPass.endsWith("@googlemail.com");
       const normalizedSmtpPass =
         rawSmtpPass !== null
-          ? effectiveHostForPass.includes("gmail")
+          ? isGmailSmtp
             ? rawSmtpPass.replace(/[\s-]+/g, "")
             : rawSmtpPass.trim()
           : null;
+      const normalizedPrevPass = isGmailSmtp ? prevPass.replace(/[\s-]+/g, "") : prevPass.trim();
 
       const smtpHostChanged =
-        normalizedSmtpHost !== null && normalizedSmtpHost !== prevHost;
+        normalizedSmtpHost !== null && normalizedSmtpHost.toLowerCase() !== prevHost.toLowerCase();
       const smtpPortChanged =
         normalizedSmtpPort !== null && normalizedSmtpPort !== prevPort;
       const smtpUserChanged =
-        normalizedSmtpUser !== null && normalizedSmtpUser !== prevUser;
+        normalizedSmtpUser !== null && normalizedSmtpUser.toLowerCase() !== prevUser.toLowerCase();
       const smtpPassChanged =
         normalizedSmtpPass !== null &&
         normalizedSmtpPass !== "" &&
-        normalizedSmtpPass !== prevPass;
+        normalizedSmtpPass !== normalizedPrevPass;
       const smtpCredsChanged =
         smtpHostChanged || smtpPortChanged || smtpUserChanged || smtpPassChanged;
 

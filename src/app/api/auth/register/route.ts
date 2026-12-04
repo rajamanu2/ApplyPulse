@@ -219,56 +219,68 @@ export async function POST(request: Request) {
               .join(" ")
           );
 
-    const res = db
-      .prepare(
-        `INSERT INTO users (email, password_hash, full_name, phone, role, linkedin_url, linkedin_connected, naukri_url, naukri_connected, college_branch, graduation_year, center)
-         VALUES (?, ?, ?, ?, 'student', ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        email,
-        hash,
-        fullName,
-        phone,
-        linkedinUrl,
-        linkedinUrl ? 1 : 0,
-        naukriUrl,
-        naukriUrl ? 1 : 0,
-        collegeBranch,
-        graduationYear,
-        center
+    let userId = 0;
+    db.exec("BEGIN");
+    try {
+      const res = db
+        .prepare(
+          `INSERT INTO users (email, password_hash, full_name, phone, role, linkedin_url, linkedin_connected, naukri_url, naukri_connected, college_branch, graduation_year, center)
+           VALUES (?, ?, ?, ?, 'student', ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          email,
+          hash,
+          fullName,
+          phone,
+          linkedinUrl,
+          linkedinUrl ? 1 : 0,
+          naukriUrl,
+          naukriUrl ? 1 : 0,
+          collegeBranch,
+          graduationYear,
+          center
+        );
+
+      userId = Number(res.lastInsertRowid);
+      const planTier =
+        candidateTrack === "student_passout" ? "student_full_access" : "free_trial";
+
+      db.prepare(
+        `INSERT INTO student_profiles (
+           user_id, headline, skills_json, target_roles_json, preferred_locations_json,
+           experience_level, candidate_track, cgpa, active_backlogs, academic_projects_json,
+           internship_summary, years_of_experience, current_company, current_designation,
+           current_ctc, notice_period, plan_tier
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        userId,
+        generatedHeadline,
+        JSON.stringify(initialSkills),
+        JSON.stringify(defaultTargetRoles),
+        JSON.stringify(["Bengaluru", "Hyderabad", "Pune", "Remote"]),
+        experienceLevel,
+        candidateTrack,
+        cgpa,
+        activeBacklogs,
+        academicProjectsJson,
+        internshipSummary,
+        yearsOfExperience,
+        currentCompany,
+        currentDesignation,
+        currentCtc,
+        noticePeriod,
+        planTier
       );
-
-    const userId = Number(res.lastInsertRowid);
-    const planTier =
-      candidateTrack === "student_passout" ? "student_full_access" : "free_trial";
-
-    db.prepare(
-      `INSERT INTO student_profiles (
-         user_id, headline, skills_json, target_roles_json, preferred_locations_json,
-         experience_level, candidate_track, cgpa, active_backlogs, academic_projects_json,
-         internship_summary, years_of_experience, current_company, current_designation,
-         current_ctc, notice_period, plan_tier
-       )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      userId,
-      generatedHeadline,
-      JSON.stringify(initialSkills),
-      JSON.stringify(defaultTargetRoles),
-      JSON.stringify(["Bengaluru", "Hyderabad", "Pune", "Remote"]),
-      experienceLevel,
-      candidateTrack,
-      cgpa,
-      activeBacklogs,
-      academicProjectsJson,
-      internshipSummary,
-      yearsOfExperience,
-      currentCompany,
-      currentDesignation,
-      currentCtc,
-      noticePeriod,
-      planTier
-    );
+      db.exec("COMMIT");
+    } catch (txErr) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback error
+      }
+      throw txErr;
+    }
 
     if (candidateTrack === "student_passout") {
       try {
@@ -312,15 +324,18 @@ export async function POST(request: Request) {
     await setSessionCookie(userId, "student");
     await saveServerlessStateOverlay(userId);
 
-    return NextResponse.json({
-      user: {
-        id: userId,
-        email,
-        full_name: fullName,
-        role: "student",
-        candidate_track: candidateTrack,
+    return NextResponse.json(
+      {
+        user: {
+          id: userId,
+          email,
+          full_name: fullName,
+          role: "student",
+          candidate_track: candidateTrack,
+        },
       },
-    });
+      { status: 201 }
+    );
   } catch (err) {
     console.error("[Auth Register] Unhandled error:", err);
     return NextResponse.json(

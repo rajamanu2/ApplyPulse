@@ -7,6 +7,7 @@ import {
 } from "@/lib/seo-config";
 import { TrafficTracker } from "@/components/TrafficTracker";
 import { SakugaClickVfx } from "@/components/SakugaClickVfx";
+import { GoogleTag } from "@/components/GoogleTag";
 import { Analytics } from "@vercel/analytics/next";
 
 const siteUrl = getSiteUrl();
@@ -102,9 +103,10 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-screen antialiased">
+        <GoogleTag />
         <SakugaClickVfx />
         <TrafficTracker />
-        <Analytics />
+        {process.env.VERCEL === "1" && <Analytics />}
         {children}
       </body>
     </html>

@@ -612,8 +612,181 @@
     };
   }
 
+  function scrapeLinkedInProfile() {
+    const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    const publicUrl = window.location.href.split("?")[0];
+    const h1 = document.querySelector("h1");
+    const fullName = clean(h1 ? h1.innerText : "");
+    const hlEl =
+      document.querySelector(".text-body-medium.break-words") ||
+      document.querySelector("[data-generated-suggestion-target]") ||
+      document.querySelector(".pv-text-details__left-panel .text-body-medium");
+    const headline = clean(hlEl ? hlEl.innerText : "");
+    const locEl = document.querySelector(".text-body-small.inline.t-black--light.break-words");
+    const location = clean(locEl ? locEl.innerText : "");
+
+    const findSection = (id) => {
+      const anchor = document.getElementById(id);
+      return anchor ? anchor.closest("section") : null;
+    };
+
+    const getVisibleLines = (el) => {
+      const spans = Array.from(el.querySelectorAll('span[aria-hidden="true"]'));
+      const seen = new Set();
+      const lines = [];
+      for (const sp of spans) {
+        const txt = clean(sp.innerText);
+        if (txt && !seen.has(txt)) {
+          seen.add(txt);
+          lines.push(txt);
+        }
+      }
+      if (lines.length === 0) {
+        return String(el.innerText || "")
+          .split(/\n+/)
+          .map(clean)
+          .filter(Boolean);
+      }
+      return lines;
+    };
+
+    let about = "";
+    const aboutSec = findSection("about");
+    if (aboutSec) {
+      const aboutSpans = getVisibleLines(aboutSec).filter(
+        (t) => t.toLowerCase() !== "about" && t.length > 20
+      );
+      about = aboutSpans.join(" ").slice(0, 1500);
+    }
+
+    const experience = [];
+    const expSec = findSection("experience");
+    if (expSec) {
+      const items = expSec.querySelectorAll(
+        'li.artdeco-list__item, div[data-view-name="profile-component-entity"]'
+      );
+      for (const item of items) {
+        if (experience.length >= 10) break;
+        const lines = getVisibleLines(item);
+        if (lines.length < 2) continue;
+        const title = lines[0] || "";
+        const rawCompany = (lines[1] || "").split("·")[0].trim();
+        const duration = lines.find((l) => /\b(19|20)\d{2}\b|present|yr|mos/i.test(l)) || "";
+        const loc =
+          lines.find(
+            (l) =>
+              l !== title &&
+              l !== lines[1] &&
+              l !== duration &&
+              l.length <= 60 &&
+              !/•/.test(l)
+          ) || "";
+        const highlights = lines
+          .filter(
+            (l) =>
+              l !== title &&
+              l !== lines[1] &&
+              l !== duration &&
+              l !== loc &&
+              l.length > 20
+          )
+          .slice(0, 4);
+        if (title && rawCompany && !experience.some((e) => e.title === title && e.company === rawCompany)) {
+          experience.push({
+            title,
+            company: rawCompany,
+            duration: duration || "Present",
+            location: loc,
+            highlights,
+          });
+        }
+      }
+    }
+
+    const education = [];
+    const eduSec = findSection("education");
+    if (eduSec) {
+      const items = eduSec.querySelectorAll(
+        'li.artdeco-list__item, div[data-view-name="profile-component-entity"]'
+      );
+      for (const item of items) {
+        if (education.length >= 5) break;
+        const lines = getVisibleLines(item);
+        if (lines.length === 0) continue;
+        const school = lines[0] || "";
+        const degree = lines[1] || "";
+        const year = lines.find((l) => /\b(19|20)\d{2}\b/.test(l)) || "";
+        if (school) education.push({ school, degree, year });
+      }
+    }
+
+    const certifications = [];
+    const certSec = findSection("licenses_and_certifications");
+    if (certSec) {
+      const items = certSec.querySelectorAll(
+        'li.artdeco-list__item, div[data-view-name="profile-component-entity"]'
+      );
+      for (const item of items) {
+        if (certifications.length >= 10) break;
+        const lines = getVisibleLines(item);
+        if (lines.length === 0) continue;
+        const name = lines[0] || "";
+        const issuer = lines[1] || "";
+        const date = lines.find((l) => /issued/i.test(l)) || "";
+        if (name) certifications.push({ name, issuer, date });
+      }
+    }
+
+    const topSkills = [];
+    const skillsSec = findSection("skills");
+    if (skillsSec) {
+      const items = skillsSec.querySelectorAll(
+        'li.artdeco-list__item, div[data-view-name="profile-component-entity"]'
+      );
+      for (const item of items) {
+        if (topSkills.length >= 25) break;
+        const lines = getVisibleLines(item);
+        if (lines[0] && lines[0].length <= 60 && !topSkills.includes(lines[0])) {
+          topSkills.push(lines[0]);
+        }
+      }
+    }
+
+    const mainEl = document.querySelector("main") || document.body;
+    const rawText = String(mainEl ? mainEl.innerText : "").slice(0, 14000);
+
+    return {
+      publicUrl,
+      rawText,
+      livePayload: {
+        publicUrl,
+        fullName,
+        headline,
+        location,
+        about,
+        experience,
+        education,
+        certifications,
+        topSkills,
+      },
+    };
+  }
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== "object") return false;
+
+    if (message.type === "APPLYPULSE_SCRAPE_LINKEDIN_PROFILE") {
+      try {
+        const data = scrapeLinkedInProfile();
+        sendResponse({ ok: true, data });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err && err.message ? err.message : "Failed to scrape LinkedIn profile",
+        });
+      }
+      return true;
+    }
 
     if (message.type === "APPLYPULSE_AUTOFILL") {
       try {

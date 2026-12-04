@@ -34,7 +34,7 @@ describe("Tier 1 — Feature Coverage (EF1–EF4, 25 tests)", () => {
         password: "Password123!",
         full_name: "Fresh Student",
       });
-      assert.equal(reg.status, 200);
+      assert.equal(reg.status, 201);
 
       const bootMod = await rt.importMod<typeof import("@/app/api/student/bootstrap/route")>(
         "@/app/api/student/bootstrap/route"

@@ -558,6 +558,9 @@ export function StudentPortal({
   const [uploadingResume, setUploadingResume] = useState(false);
   const [uploadingExcel, setUploadingExcel] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
+  const [smtpPassSavedOverride, setSmtpPassSavedOverride] = useState(false);
+  const [editingSavedSmtpPass, setEditingSavedSmtpPass] = useState(false);
+  const SAVED_SMTP_PASS_SENTINEL = "••••••••••••••••";
   const [syncingReplies, setSyncingReplies] = useState(false);
   const [syncingLinkedIn, setSyncingLinkedIn] = useState(false);
   const [showLinkedInSyncModal, setShowLinkedInSyncModal] = useState(false);
@@ -565,6 +568,7 @@ export function StudentPortal({
     profile.linkedin_profile?.publicUrl || profile.linkedin_url || user.linkedin_url || ""
   );
   const [linkedInPastedText, setLinkedInPastedText] = useState("");
+  const [syncedLiProfile, setSyncedLiProfile] = useState<LinkedInProfileView | null>(null);
 
   const [selectedContact, setSelectedContact] = useState<HrContact | null>(null);
   const [emailSubject, setEmailSubject] = useState("");
@@ -742,8 +746,10 @@ export function StudentPortal({
     profile.resume_filename && profile.resume_filename.trim()
   );
 
+  const hasSavedSmtpPass = Boolean(profile.has_smtp_pass || smtpPassSavedOverride);
+
   const emailReady = Boolean(
-    (profile.smtp_verified && profile.smtp_user && profile.has_smtp_pass) ||
+    (profile.smtp_verified && profile.smtp_user && hasSavedSmtpPass) ||
       profile.google_gmail_connected ||
       gmailLiveConnected
   );
@@ -1478,10 +1484,18 @@ export function StudentPortal({
         .then(async (r) => {
           const data = await r.json().catch(() => ({}));
           if (r.ok) {
+            if (data.linkedinProfile) {
+              setSyncedLiProfile(data.linkedinProfile);
+              if (data.linkedinProfile.publicUrl) {
+                setLinkedInUrlInput(data.linkedinProfile.publicUrl);
+              }
+            }
+            formStateDirtyRef.current = false;
+            personaDirtyRef.current = false;
             notify("Synced full LinkedIn Experience, Certifications & Profile from your browser tab!", "success");
             setActiveTab("profile");
             await onRefreshSession();
-            await loadData();
+            await loadData(true);
           } else {
             notify(data?.error || "Could not sync LinkedIn profile from browser tab.", "error");
           }
@@ -1502,6 +1516,47 @@ export function StudentPortal({
       }
       if (event.data.type === "APPLYPULSE_EXTENSION_READY") {
         setExtensionReady(true);
+        return;
+      }
+      if (event.data.type === "APPLYPULSE_LINKEDIN_SYNC_DATA" && event.data.payload) {
+        const payload = event.data.payload as {
+          publicUrl?: string;
+          rawText?: string;
+          livePayload?: Record<string, unknown>;
+        };
+        try {
+          setSyncingLinkedIn(true);
+          const syncRes = await fetch("/api/student/linkedin-sync", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              linkedinUrl: payload.publicUrl || undefined,
+              pastedText: payload.rawText || undefined,
+              livePayload: payload.livePayload || undefined,
+            }),
+          });
+          const data = await syncRes.json().catch(() => ({}));
+          if (syncRes.ok && data.linkedinProfile) {
+            const li: LinkedInProfileView = data.linkedinProfile;
+            setSyncedLiProfile(li);
+            if (li.publicUrl) setLinkedInUrlInput(li.publicUrl);
+            formStateDirtyRef.current = false;
+            personaDirtyRef.current = false;
+            setActiveTab("profile");
+            notify(
+              `Synced LinkedIn Profile via Extension: ${li.fullName} · ${li.experience.length} roles · ${li.topSkills.length} skills!`,
+              "success"
+            );
+            await onRefreshSession();
+            await loadData(true);
+          } else {
+            notify(data?.error || "Could not sync LinkedIn profile from extension.", "error");
+          }
+        } catch {
+          notify("Network error while syncing LinkedIn profile from extension.", "error");
+        } finally {
+          setSyncingLinkedIn(false);
+        }
         return;
       }
       if (event.data.type === "APPLYPULSE_EXT_CONFIRMED") {
@@ -1552,7 +1607,7 @@ export function StudentPortal({
       window.location.origin
     );
     return () => window.removeEventListener("message", onExtMessage);
-  }, [loadData, notify]);
+  }, [loadData, notify, onRefreshSession]);
 
   async function handleSyncGmailReplies(forceFullOrEvent: boolean | React.MouseEvent = false) {
     const isGmailConnected = !!(gmailLiveConnected || profile.smtp_verified || profile.google_gmail_connected);
@@ -1641,16 +1696,18 @@ export function StudentPortal({
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
         setGmailLiveConnected(true);
+        setSmtpPassSavedOverride(true);
         setGmailConnectAppPass("");
         setGmailSyncError(null);
         setGmailSyncHint(null);
         setShowGmailConnectCard(false);
+        formStateDirtyRef.current = false;
         setFormState((prev) => ({ ...prev, smtp_user: cleanAddr, smtp_pass: "" }));
         if (Array.isArray(data.messages)) {
           setInboxMessages(data.messages);
           if (data.messages[0]) setSelectedInboxId(data.messages[0].id);
         }
-        await Promise.all([onRefreshSession(), loadData()]);
+        await Promise.all([onRefreshSession(), loadData(true)]);
         const syncedCount = data.syncResult?.newReplies ?? 0;
         notify(
           syncedCount > 0
@@ -1774,6 +1831,9 @@ export function StudentPortal({
         body: JSON.stringify(patch),
       });
       if (res.ok) {
+        if (typeof patch.smtp_pass === "string" && patch.smtp_pass.trim().length > 0) {
+          setSmtpPassSavedOverride(true);
+        }
         if (!silent) notify("Settings saved!", "success");
         if (syncForms) {
           formStateDirtyRef.current = false;
@@ -1823,6 +1883,7 @@ export function StudentPortal({
     nextTrack: "student_passout" | "working_professional"
   ) {
     if (switchingTrack) return;
+    const prevTrack = personaForm.candidate_track;
     setSwitchingTrack(true);
     const resolvedYears =
       personaForm.years_of_experience.trim() ||
@@ -1869,10 +1930,10 @@ export function StudentPortal({
             : "💼 Switched to Working Professional Mode — Lateral Experience & SaaS Quota Active!",
           "success"
         );
-      } else if (nextTrack === "student_passout") {
+      } else {
         setPersonaForm((prev) => ({
           ...prev,
-          candidate_track: "working_professional",
+          candidate_track: prevTrack,
         }));
       }
     } finally {
@@ -1929,19 +1990,24 @@ export function StudentPortal({
   async function handleSyncLinkedIn(customText?: string, customUrl?: string) {
     setSyncingLinkedIn(true);
     try {
+      const resolvedUrl =
+        (customUrl ?? linkedInUrlInput).trim() ||
+        profile.linkedin_url ||
+        user.linkedin_url ||
+        undefined;
       const res = await fetch("/api/student/linkedin-sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          linkedinUrl:
-            customUrl ??
-            (linkedInUrlInput.trim() || profile.linkedin_url || user.linkedin_url || undefined),
+          linkedinUrl: resolvedUrl,
           pastedText: customText?.trim() || undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.linkedinProfile) {
         const li: LinkedInProfileView = data.linkedinProfile;
+        setSyncedLiProfile(li);
+        if (li.publicUrl) setLinkedInUrlInput(li.publicUrl);
         notify(
           `Synced LinkedIn Profile: ${li.fullName} · ${li.topSkills.length} skills${
             li.experience.length > 0 ? ` · ${li.experience.length} roles` : ""
@@ -1967,12 +2033,23 @@ export function StudentPortal({
   async function handleLinkedInPdfImport(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (/\.txt$/i.test(file.name) || file.type === "text/plain") {
+      try {
+        const txt = await file.text();
+        await handleSyncLinkedIn(txt, linkedInUrlInput);
+      } finally {
+        e.target.value = "";
+      }
+      return;
+    }
     setSyncingLinkedIn(true);
     try {
       const fd = new FormData();
       fd.append("file", file);
-      if (linkedInUrlInput.trim()) {
-        fd.append("linkedinUrl", linkedInUrlInput.trim());
+      const resolvedUrl =
+        linkedInUrlInput.trim() || profile.linkedin_url || user.linkedin_url || "";
+      if (resolvedUrl) {
+        fd.append("linkedinUrl", resolvedUrl);
       }
       const res = await fetch("/api/student/linkedin-sync", {
         method: "POST",
@@ -1981,6 +2058,8 @@ export function StudentPortal({
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.linkedinProfile) {
         const li: LinkedInProfileView = data.linkedinProfile;
+        setSyncedLiProfile(li);
+        if (li.publicUrl) setLinkedInUrlInput(li.publicUrl);
         notify(
           `Imported LinkedIn PDF (${file.name}): ${li.experience.length} roles, ${li.certifications.length} certifications & ${li.topSkills.length} skills!`,
           "success"
@@ -2051,22 +2130,33 @@ export function StudentPortal({
         Number.isFinite(Number(formState.smtp_port)) && Number(formState.smtp_port) > 0
           ? Math.trunc(Number(formState.smtp_port))
           : 587;
+      const rawPass = (formState.smtp_pass || "").trim();
+      const cleanPass =
+        rawPass === SAVED_SMTP_PASS_SENTINEL
+          ? ""
+          : rawPass.replace(/[\s-]+/g, "").trim();
       const savedOk = await saveProfilePatch(
         {
           smtp_host: (formState.smtp_host || "").trim() || "smtp.gmail.com",
           smtp_port: normalizedPort,
           smtp_user: (formState.smtp_user || "").trim(),
-          smtp_pass: (formState.smtp_pass || "").replace(/[\s-]+/g, "").trim(),
+          ...(cleanPass ? { smtp_pass: cleanPass } : {}),
         },
+        true,
         true
       );
       if (!savedOk) return;
+      if (cleanPass) {
+        setSmtpPassSavedOverride(true);
+      }
       const res = await fetch("/api/student/smtp-test", { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(`Test email sent! ${data.info}`, "success");
+        setSmtpPassSavedOverride(true);
+        setEditingSavedSmtpPass(false);
         setFormState((s) => ({ ...s, smtp_pass: "" }));
-        await onRefreshSession();
+        await Promise.all([onRefreshSession(), loadData(true)]);
       } else {
         notify(data.error || "SMTP test failed", "error");
       }
@@ -3985,14 +4075,19 @@ export function StudentPortal({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#1d1d1f] mb-1">
-                      Gmail App Password
+                    <label className="flex items-center justify-between text-xs font-semibold text-[#1d1d1f] mb-1">
+                      <span>Gmail App Password</span>
+                      {hasSavedSmtpPass && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">
+                          Saved &amp; Encrypted ✓
+                        </span>
+                      )}
                     </label>
                     <input
                       type="password"
                       value={formState.smtp_pass}
                       onChange={(e) => updateFormField("smtp_pass", e.target.value)}
-                      placeholder={profile.has_smtp_pass ? "•••••••••••• (saved)" : "16-char code"}
+                      placeholder={hasSavedSmtpPass ? "•••••••••••••••• (Saved & Encrypted)" : "16-char code"}
                       className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                     />
                   </div>
@@ -4222,15 +4317,24 @@ export function StudentPortal({
       .includes(q);
   });
 
-  const liProfile = profile.linkedin_profile;
+  const liProfile =
+    syncedLiProfile &&
+    (!profile.linkedin_profile?.syncedAt ||
+      (syncedLiProfile.syncedAt && syncedLiProfile.syncedAt >= profile.linkedin_profile.syncedAt))
+      ? syncedLiProfile
+      : profile.linkedin_profile;
   const certCount = Array.isArray(liProfile?.certifications) ? liProfile.certifications.length : 0;
   const shortGradYearBadge =
     /^(\d{4})/.exec(
       personaForm.graduation_year || profile.graduation_year || user.graduation_year || ""
     )?.[1] || "2026";
+  const hasSyncedWorkExp = Boolean(
+    liProfile?.totalExperience && /\d+\+?\s*(?:yr|year)/i.test(liProfile.totalExperience)
+  );
   const truthfulExpBadge =
     personaForm.candidate_track === "student_passout" &&
-    !personaForm.years_of_experience
+    !personaForm.years_of_experience &&
+    !hasSyncedWorkExp
       ? `Class of ${shortGradYearBadge} · Fresher`
       : (
           personaForm.years_of_experience ||
@@ -4245,6 +4349,7 @@ export function StudentPortal({
       ? `${user.full_name} (${liProfile.fullName})`
       : user.full_name;
   const displayHeadline =
+    (liProfile?.synced && liProfile?.headline ? liProfile.headline : "") ||
     (profile.headline && !/job\s*seeker/i.test(profile.headline) ? profile.headline : "") ||
     liProfile?.headline ||
     profile.headline ||
@@ -4321,7 +4426,7 @@ export function StudentPortal({
   const gmailHrSearchUrl =
     "https://mail.google.com/mail/u/0/#search/in%3Aanywhere+(interview+OR+shortlisted+OR+assessment+OR+offer+OR+recruiter+OR+application)";
   const gmailSyncBookmarkletUrl = `javascript:(function(){var items=[];document.querySelectorAll('tr.zA').forEach(function(r){if(items.length>=35)return;var emEl=r.querySelector('[email]');var fromEmail=emEl?emEl.getAttribute('email')||'':'';var fromName=emEl?(emEl.getAttribute('name')||emEl.innerText||'').trim():(r.querySelector('.yW')?r.querySelector('.yW').innerText.trim():'');var subjEl=r.querySelector('.bog')||r.querySelector('.y6');var subject=subjEl?subjEl.innerText.trim():'';var snipEl=r.querySelector('.y2');var snippet=snipEl?snipEl.innerText.replace(/^\\s*-\\s*/,'').trim():'';var dtEl=r.querySelector('.xW span[title]')||r.querySelector('.xW');var receivedAt=dtEl?(dtEl.getAttribute('title')||dtEl.innerText||'').trim():'';if(subject||fromEmail){items.push({fromName:fromName,fromEmail:fromEmail,subject:subject,snippet:snippet.slice(0,500),bodyText:snippet.slice(0,1200),receivedAt:receivedAt});}});var h2=document.querySelector('h2.hP');if(h2){var openSubj=h2.innerText.trim();document.querySelectorAll('div.gs').forEach(function(m){if(items.length>=40)return;var sEl=m.querySelector('[email]');var bodyEl=m.querySelector('.a3s');var bTxt=bodyEl?bodyEl.innerText.trim():'';if(sEl||bTxt){items.unshift({fromName:sEl?(sEl.getAttribute('name')||sEl.innerText||'').trim():'',fromEmail:sEl?sEl.getAttribute('email')||'':'',subject:openSubj,snippet:bTxt.slice(0,300),bodyText:bTxt.slice(0,3500)});}});}if(!items.length){alert('Open your Gmail tab (mail.google.com) showing HR or recruiter emails, then click this bookmark!');return;}var p=btoa(Array.from(new TextEncoder().encode(JSON.stringify({emails:items.slice(0,35)})),function(b){return String.fromCharCode(b)}).join(''));window.open('${portalOriginForBookmarklet}/?gmail_sync='+encodeURIComponent(p),'_blank');})();`;
-  const linkedInSyncBookmarkletUrl = `javascript:(function(){var h1=document.querySelector('h1');var name=h1?h1.innerText.trim():'';var hlEl=document.querySelector('.text-body-medium.break-words');var headline=hlEl?hlEl.innerText.trim():'';var txt=(document.querySelector('main')||document.body).innerText.slice(0,14000);var payload=btoa(Array.from(new TextEncoder().encode(JSON.stringify({publicUrl:location.href.split('?')[0],rawText:txt,livePayload:{fullName:name,headline:headline}})),function(b){return String.fromCharCode(b)}).join(''));navigator.clipboard.writeText(txt).catch(function(){});window.open('${portalOriginForBookmarklet}/?linkedin_sync='+encodeURIComponent(payload),'_blank');})();`;
+  const linkedInSyncBookmarkletUrl = `javascript:(function(){var h1=document.querySelector('h1');var name=h1?h1.innerText.trim():'';var hlEl=document.querySelector('.text-body-medium.break-words')||document.querySelector('[data-generated-suggestion-target]')||document.querySelector('.pv-text-details__left-panel .text-body-medium');var headline=hlEl?hlEl.innerText.trim():'';var locEl=document.querySelector('.text-body-small.inline.t-black--light.break-words');var loc=locEl?locEl.innerText.trim():'';var fullTxt=(document.querySelector('main')||document.body).innerText;var txt=fullTxt.slice(0,9000);var payload=btoa(Array.from(new TextEncoder().encode(JSON.stringify({publicUrl:location.href.split('?')[0],rawText:txt,livePayload:{fullName:name,headline:headline,location:loc}})),function(b){return String.fromCharCode(b)}).join(''));navigator.clipboard.writeText(fullTxt.slice(0,14000)).catch(function(){});window.open('${portalOriginForBookmarklet}/?linkedin_sync='+encodeURIComponent(payload),'_blank');})();`;
   const setAutoFillBookmarkletHref = (el: HTMLAnchorElement | null) => {
     if (el && el.getAttribute("href") !== bookmarkletUrl) {
       el.setAttribute("href", bookmarkletUrl);
@@ -5732,39 +5837,34 @@ export function StudentPortal({
                       </span>
                       <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/85 border border-black/10 text-[11px] font-semibold text-[#1d1d1f]">
                         {personaForm.college_branch || user.college_branch || profile.college_branch || "Engineering"} ·{" "}
-                        {personaForm.candidate_track === "student_passout"
+                        {personaForm.candidate_track === "student_passout" && !hasSyncedWorkExp
                           ? `Class of ${formatPassoutDisplay(personaForm.graduation_year || user.graduation_year || profile.graduation_year || "2026")}`
-                          : personaForm.years_of_experience || profile.experience_level}
+                          : personaForm.years_of_experience || liProfile?.totalExperience || profile.experience_level}
                       </span>
-                      {/* 1-Click Persona Mode Switcher Pill in Profile Header */}
-                      <div className="inline-flex items-center rounded-full bg-white/90 border border-black/10 p-0.5 text-[11px] font-bold">
-                        <button
-                          type="button"
-                          disabled={switchingTrack}
-                          onClick={() => handleSwitchCandidateTrack("student_passout")}
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full transition cursor-pointer ${
-                            personaForm.candidate_track === "student_passout"
-                              ? "bg-emerald-600 text-white"
-                              : "text-[#52525b] hover:text-[#1d1d1f]"
-                          }`}
-                        >
-                          <GraduationCap className="w-3 h-3" />
-                          <span>🎓 Passout Student · Full Access</span>
-                        </button>
+                      {/* Active Persona Track Badge in Profile Header */}
+                      {personaForm.candidate_track === "student_passout" ? (
                         <button
                           type="button"
                           disabled={switchingTrack}
                           onClick={() => handleSwitchCandidateTrack("working_professional")}
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full transition cursor-pointer ${
-                            personaForm.candidate_track === "working_professional"
-                              ? "bg-[#1d1d1f] text-white"
-                              : "text-[#52525b] hover:text-[#1d1d1f]"
-                          }`}
+                          title="Currently in Passout Student Mode (Free Full Access) — Click to switch to Working Pro"
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-bold transition cursor-pointer hover:bg-emerald-700"
+                        >
+                          <GraduationCap className="w-3 h-3" />
+                          <span>🎓 Passout Student · Full Access</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={switchingTrack}
+                          onClick={() => handleSwitchCandidateTrack("student_passout")}
+                          title="Currently in Working Pro Mode — Click to switch to Passout Student"
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#1d1d1f] text-white text-[11px] font-bold transition cursor-pointer hover:bg-black"
                         >
                           <Briefcase className="w-3 h-3" />
                           <span>💼 Working Pro</span>
                         </button>
-                      </div>
+                      )}
                     </div>
 
                     <div>
@@ -9580,7 +9680,11 @@ export function StudentPortal({
                         ? `${trimmedYears} (${personaForm.current_designation.trim()})`
                         : trimmedYears
                       : formState.experience_level || profile.experience_level;
-                const trimmedSmtpPass = (formState.smtp_pass || "").replace(/[\s-]+/g, "").trim();
+                const rawSmtpPass = (formState.smtp_pass || "").trim();
+                const trimmedSmtpPass =
+                  rawSmtpPass === SAVED_SMTP_PASS_SENTINEL
+                    ? ""
+                    : rawSmtpPass.replace(/[\s-]+/g, "").trim();
                 const trimmedSmtpUser = (formState.smtp_user || "").trim();
                 const trimmedSmtpHost = (formState.smtp_host || "").trim() || "smtp.gmail.com";
                 const normalizedSmtpPort =
@@ -9590,45 +9694,54 @@ export function StudentPortal({
                 const trimmedLinkedinUrl = (formState.linkedin_url || "").trim();
                 const trimmedNaukriUrl = (formState.naukri_url || "").trim();
                 const enteredNewSmtpPass = Boolean(trimmedSmtpPass);
-                saveProfilePatch(
-                  {
-                    ...formState,
-                    skills: mergedSkills,
-                    target_roles: mergedRoles,
-                    preferred_locations: mergedLocations,
-                    center: (formState.center || "").trim(),
-                    headline: (formState.headline || "").trim(),
-                    phone: (formState.phone || "").trim(),
-                    linkedin_url: trimmedLinkedinUrl,
-                    naukri_url: trimmedNaukriUrl,
-                    smtp_host: trimmedSmtpHost,
-                    smtp_port: normalizedSmtpPort,
-                    smtp_user: trimmedSmtpUser,
-                    smtp_pass: trimmedSmtpPass,
-                    graduation_year: (personaForm.graduation_year || "").trim(),
-                    years_of_experience: trimmedYears,
-                    experience_level: nextExpLevel,
-                    linkedin_connected: Boolean(trimmedLinkedinUrl),
-                    naukri_connected: Boolean(trimmedNaukriUrl),
-                  },
-                  false,
-                  true
-                ).then(async (savedOk) => {
-                  if (savedOk && enteredNewSmtpPass && trimmedSmtpUser) {
-                    const testRes = await fetch("/api/student/smtp-test", { method: "POST" }).catch(
-                      () => null
-                    );
-                    if (testRes && testRes.ok) {
-                      setFormState((s) => ({ ...s, smtp_pass: "" }));
-                      await Promise.all([onRefreshSession(), loadData(true)]);
-                      notify("✅ Gmail App Password saved & verified!", "success");
-                    } else {
-                      const testErr = testRes ? await testRes.json().catch(() => ({})) : {};
-                      notify(
-                        testErr?.error ||
-                          "Settings saved, but Gmail App Password verification failed. Please double-check your App Password.",
-                        "error"
+                const patchPayload: Record<string, unknown> = {
+                  ...formState,
+                  skills: mergedSkills,
+                  target_roles: mergedRoles,
+                  preferred_locations: mergedLocations,
+                  center: (formState.center || "").trim(),
+                  headline: (formState.headline || "").trim(),
+                  phone: (formState.phone || "").trim(),
+                  linkedin_url: trimmedLinkedinUrl,
+                  naukri_url: trimmedNaukriUrl,
+                  smtp_host: trimmedSmtpHost,
+                  smtp_port: normalizedSmtpPort,
+                  smtp_user: trimmedSmtpUser,
+                  graduation_year: (personaForm.graduation_year || "").trim(),
+                  years_of_experience: trimmedYears,
+                  experience_level: nextExpLevel,
+                  linkedin_connected: Boolean(trimmedLinkedinUrl),
+                  naukri_connected: Boolean(trimmedNaukriUrl),
+                };
+                if (enteredNewSmtpPass) {
+                  patchPayload.smtp_pass = trimmedSmtpPass;
+                } else {
+                  delete patchPayload.smtp_pass;
+                }
+                saveProfilePatch(patchPayload, false, true).then(async (savedOk) => {
+                  if (savedOk && enteredNewSmtpPass) {
+                    setSmtpPassSavedOverride(true);
+                    setEditingSavedSmtpPass(false);
+                    if (trimmedSmtpUser) {
+                      const testRes = await fetch("/api/student/smtp-test", { method: "POST" }).catch(
+                        () => null
                       );
+                      if (testRes && testRes.ok) {
+                        setFormState((s) => ({ ...s, smtp_pass: "" }));
+                        await Promise.all([onRefreshSession(), loadData(true)]);
+                        notify("✅ Gmail App Password saved & verified!", "success");
+                      } else {
+                        setFormState((s) => ({ ...s, smtp_pass: "" }));
+                        const testErr = testRes ? await testRes.json().catch(() => ({})) : {};
+                        notify(
+                          testErr?.error ||
+                            "Settings saved, but Gmail App Password verification failed. Please double-check your App Password.",
+                          "error"
+                        );
+                      }
+                    } else {
+                      setFormState((s) => ({ ...s, smtp_pass: "" }));
+                      notify("✅ Gmail App Password saved & encrypted!", "success");
                     }
                   }
                 });
@@ -9708,7 +9821,7 @@ export function StudentPortal({
                       <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">
                         {profile.google_gmail_connected ? "Google OAuth Connected" : "Verified"}
                       </span>
-                    ) : profile.smtp_user && profile.has_smtp_pass ? (
+                    ) : profile.smtp_user && hasSavedSmtpPass ? (
                       <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-full">
                         Unverified — Test SMTP to send
                       </span>
@@ -9775,18 +9888,47 @@ export function StudentPortal({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-[#1d1d1f] mb-1">
-                      App Password (blank keeps saved)
+                    <label className="flex items-center justify-between gap-2 text-xs font-semibold text-[#1d1d1f] mb-1">
+                      <span>App Password (blank keeps saved)</span>
+                      {hasSavedSmtpPass && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">
+                          Saved &amp; Encrypted ✓
+                        </span>
+                      )}
                     </label>
                     <input
                       type="password"
-                      value={formState.smtp_pass}
-                      onChange={(e) => updateFormField("smtp_pass", e.target.value)}
+                      value={
+                        editingSavedSmtpPass || formState.smtp_pass
+                          ? formState.smtp_pass
+                          : hasSavedSmtpPass
+                            ? SAVED_SMTP_PASS_SENTINEL
+                            : ""
+                      }
+                      onFocus={() => {
+                        if (hasSavedSmtpPass && !formState.smtp_pass) {
+                          setEditingSavedSmtpPass(true);
+                        }
+                      }}
+                      onBlur={() => {
+                        if (!formState.smtp_pass.trim()) {
+                          setEditingSavedSmtpPass(false);
+                        }
+                      }}
+                      onChange={(e) => {
+                        setEditingSavedSmtpPass(true);
+                        updateFormField("smtp_pass", e.target.value);
+                      }}
                       placeholder={
-                        profile.has_smtp_pass ? "•••••••••••• (encrypted)" : "16-char Google App Password"
+                        hasSavedSmtpPass ? "•••••••••••••••• (Saved & Encrypted)" : "16-char Google App Password"
                       }
                       className="w-full rounded-xl editorial-input px-3 py-2 text-xs"
                     />
+                    {hasSavedSmtpPass && (
+                      <p className="text-[11px] text-emerald-700 mt-1 font-medium mb-0">
+                        16-char App Password saved &amp; encrypted — leave blank to keep it, or enter a new one to replace.
+                      </p>
+                    )}
                   </div>
 
                   <button

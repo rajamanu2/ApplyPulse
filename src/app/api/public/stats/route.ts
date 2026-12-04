@@ -1,9 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
-import {
-  ensureHackathonsTables,
-  syncGlobalHackathonsFromApis,
-} from "@/lib/hackathons-engine";
+import { ensureHackathonsTables } from "@/lib/hackathons-engine";
 
 export const dynamic = "force-dynamic";
 
@@ -46,16 +43,6 @@ export async function GET() {
       liveHackathons = 0;
     }
 
-    // If hackathons count is 0 on cold boot, safely trigger syncGlobalHackathonsFromApis()
-    if (liveHackathons === 0) {
-      try {
-        const syncResult = await syncGlobalHackathonsFromApis();
-        liveHackathons = syncResult.totalActive || syncResult.syncedCount || 0;
-      } catch {
-        // graceful fallback
-      }
-    }
-
     return NextResponse.json({
       ok: true,
       liveJobs,
@@ -63,9 +50,9 @@ export async function GET() {
       verifiedHrContacts,
       activeJobSources: Math.max(activeJobSources, 6),
     });
-  } catch (error: any) {
+  } catch {
     return NextResponse.json(
-      { ok: false, error: error?.message || "Failed to fetch public stats" },
+      { ok: false, error: "Failed to fetch public stats" },
       { status: 500 }
     );
   }

@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { getStudentProfileById, safeJsonArray } from "@/lib/job-engine";
 import { generateTailoredCoverLetter } from "@/lib/cover-letter-engine";
+import { isSafeHttpUrlSync, validateSafeExternalUrl } from "@/lib/ssrf-guard";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -254,25 +255,45 @@ async function extractLiveQuestions(
       }
     }
 
-    // 3. Generic HTML label extraction (2.5s cap)
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
-    const res = await fetch(applyUrl, {
-      method: "GET",
-      headers: { Accept: "text/html,application/xhtml+xml" },
-      redirect: "follow",
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (res.ok) {
-      const html = (await res.text()).slice(0, 80000);
-      const labelMatches = html.matchAll(/<label[^>]*>([\s\S]{4,160}?)<\/label>/gi);
-      for (const m of labelMatches) {
-        const text = m[1].replace(/<[^>]+>/g, " ").trim();
-        if (text && /\?|experience|notice|salary|ctc|linkedin|github|portfolio|why|relocat|authoriz/i.test(text)) {
-          pushQ(text, m[0].includes("*"));
+    // 3. Generic HTML label extraction (2.5s cap) with SSRF guard
+    const ssrfCheck = await validateSafeExternalUrl(applyUrl);
+    if (ssrfCheck.ok) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      let currentUrl = ssrfCheck.url.toString();
+      let res: Response | null = null;
+      for (let hop = 0; hop < 3; hop++) {
+        res = await fetch(currentUrl, {
+          method: "GET",
+          headers: { Accept: "text/html,application/xhtml+xml" },
+          redirect: "manual",
+          signal: controller.signal,
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const location = res.headers.get("location");
+          if (!location) break;
+          const nextUrl = new URL(location, currentUrl).toString();
+          const nextCheck = await validateSafeExternalUrl(nextUrl);
+          if (!nextCheck.ok) {
+            res = null;
+            break;
+          }
+          currentUrl = nextCheck.url.toString();
+          continue;
         }
-        if (questions.length >= 8) break;
+        break;
+      }
+      clearTimeout(timer);
+      if (res && res.ok) {
+        const html = (await res.text()).slice(0, 80000);
+        const labelMatches = html.matchAll(/<label[^>]*>([\s\S]{4,160}?)<\/label>/gi);
+        for (const m of labelMatches) {
+          const text = m[1].replace(/<[^>]+>/g, " ").trim();
+          if (text && /\?|experience|notice|salary|ctc|linkedin|github|portfolio|why|relocat|authoriz/i.test(text)) {
+            pushQ(text, m[0].includes("*"));
+          }
+          if (questions.length >= 8) break;
+        }
       }
     }
   } catch {
@@ -311,6 +332,15 @@ export async function POST(request: Request) {
     }
 
     let applyUrl = String(body.applyUrl || "").trim();
+    if (applyUrl) {
+      const urlCheck = isSafeHttpUrlSync(applyUrl);
+      if (!urlCheck.ok) {
+        return NextResponse.json(
+          { error: `Invalid or disallowed applyUrl: ${urlCheck.reason}` },
+          { status: 400 }
+        );
+      }
+    }
     let company = String(body.company || "").trim();
     let roleTitle = String(body.roleTitle || "").trim();
     let jobDescription = "";

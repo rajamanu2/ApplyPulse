@@ -1,4 +1,6 @@
-import React from "react";
+"use client";
+
+import React, { useEffect, useState } from "react";
 
 interface MapaBrandFooterProps {
   className?: string;
@@ -8,12 +10,18 @@ interface MapaBrandFooterProps {
  * Shared MAPA Softec platform attribution, rights notice, and support contact bar.
  */
 export function MapaBrandFooter({ className = "" }: MapaBrandFooterProps) {
+  const [year, setYear] = useState<number>(2026);
+
+  useEffect(() => {
+    setYear(new Date().getFullYear());
+  }, []);
+
   return (
     <div
       className={`border-t border-black/5 py-4 px-4 text-center text-xs text-[#6e6e73] flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-3 ${className}`}
     >
       <span>
-        © {new Date().getFullYear()} ApplyPulse · A platform from{" "}
+        © {year} ApplyPulse · A platform from{" "}
         <a
           href="https://mapasoftec.com"
           target="_blank"

@@ -33,6 +33,7 @@
 
   const formEl = document.getElementById("profileForm");
   const autofillBtn = document.getElementById("autofillBtn");
+  const syncLinkedInBtn = document.getElementById("syncLinkedInBtn");
   const statusBanner = document.getElementById("statusBanner");
   const saveIndicator = document.getElementById("saveIndicator");
   const siteBadge = document.getElementById("siteBadge");
@@ -263,13 +264,80 @@
     true
   );
 
+  async function runLinkedInProfileSync() {
+    if (!syncLinkedInBtn) return;
+    syncLinkedInBtn.disabled = true;
+    setStatus("Reading LinkedIn profile from this tab...", "success");
+    try {
+      const tab = await queryActiveTab();
+      if (!tab || !tab.id || !/linkedin\.com\/in\//i.test(tab.url || "")) {
+        setStatus("Open your LinkedIn profile (linkedin.com/in/...) first.", "warn");
+        return;
+      }
+      let resp = null;
+      try {
+        resp = await new Promise((resolve, reject) => {
+          chrome.tabs.sendMessage(
+            tab.id,
+            { type: "APPLYPULSE_SCRAPE_LINKEDIN_PROFILE" },
+            (r) => {
+              if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+              else resolve(r);
+            }
+          );
+        });
+      } catch {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ["content.js"],
+        });
+        resp = await new Promise((resolve, reject) => {
+          chrome.tabs.sendMessage(
+            tab.id,
+            { type: "APPLYPULSE_SCRAPE_LINKEDIN_PROFILE" },
+            (r) => {
+              if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+              else resolve(r);
+            }
+          );
+        });
+      }
+      if (!resp || !resp.ok || !resp.data) {
+        setStatus("Could not read LinkedIn profile DOM. Refresh tab and retry.", "error");
+        return;
+      }
+      const relayResp = await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          { type: "APPLYPULSE_SYNC_LINKEDIN_TO_PORTAL", payload: resp.data },
+          resolve
+        );
+      });
+      if (relayResp && relayResp.ok) {
+        const expCount = (resp.data.livePayload && resp.data.livePayload.experience && resp.data.livePayload.experience.length) || 0;
+        setStatus(`Synced ${expCount} experience role(s) to ApplyPulse!`, "success");
+      } else {
+        setStatus("Could not send LinkedIn data to ApplyPulse.", "error");
+      }
+    } catch (err) {
+      setStatus(err && err.message ? err.message : "LinkedIn sync failed.", "error");
+    } finally {
+      syncLinkedInBtn.disabled = false;
+    }
+  }
+
   autofillBtn.addEventListener("click", runAutofillOnActiveTab);
+  if (syncLinkedInBtn) {
+    syncLinkedInBtn.addEventListener("click", runLinkedInProfileSync);
+  }
 
   async function init() {
     const [profile, tab] = await Promise.all([loadProfile(), queryActiveTab()]);
     populateForm(profile);
 
     if (tab && tab.url) {
+      if (syncLinkedInBtn) {
+        syncLinkedInBtn.hidden = !/linkedin\.com\/in\//i.test(tab.url);
+      }
       const platform = detectPlatformFromUrl(tab.url);
       if (platform) {
         siteBadge.textContent = isKnownAtsUrl(tab.url)

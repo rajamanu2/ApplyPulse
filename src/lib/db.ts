@@ -7,11 +7,32 @@ import * as XLSX from "xlsx";
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 
-export const DATA_DIR = process.env.DATA_DIR
-  ? path.resolve(process.env.DATA_DIR)
-  : IS_SERVERLESS
-    ? path.join(os.tmpdir(), "applypulse-data")
-    : path.join(process.cwd(), "data");
+function resolveDataDir(): string {
+  const configured = (process.env.DATA_DIR || "").trim();
+  const isDefaultRelative = !configured || configured === "./data" || configured === "data";
+  // On Hostinger Node.js hosting, deployments run inside .../versions/<uuid> which is
+  // replaced on each deploy. Store persistent SQLite & resumes at the domain root.
+  const hostingerDomainMatch = process.cwd().match(/^(\/home\/[^/]+\/domains\/[^/]+)/);
+  if (hostingerDomainMatch && isDefaultRelative) {
+    const sharedDir = path.join(hostingerDomainMatch[1], "applypulse-data");
+    try {
+      fs.mkdirSync(sharedDir, { recursive: true });
+      fs.accessSync(sharedDir, fs.constants.W_OK);
+      return sharedDir;
+    } catch {
+      // Fall back to configured/cwd data if domain root is not writable
+    }
+  }
+  if (configured) {
+    return path.resolve(configured);
+  }
+  if (IS_SERVERLESS) {
+    return path.join(os.tmpdir(), "applypulse-data");
+  }
+  return path.join(process.cwd(), "data");
+}
+
+export const DATA_DIR = resolveDataDir();
 export const RESUMES_DIR = path.join(DATA_DIR, "resumes");
 const DB_PATH = path.join(DATA_DIR, "portal.db");
 
@@ -792,7 +813,9 @@ function seedInitialData(db: DatabaseSync) {
   // Ensure at least one Placement Cell Admin exists (configurable via env in production)
   const adminEmail = (process.env.ADMIN_EMAIL || "admin@apc.edu").trim().toLowerCase();
   const configuredAdminPassword = (process.env.ADMIN_PASSWORD || "").trim();
-  const adminExists = db.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get();
+  const adminExists = db
+    .prepare("SELECT id, password_hash FROM users WHERE role = 'admin' LIMIT 1")
+    .get() as { id: number; password_hash: string } | undefined;
   if (!adminExists) {
     if (process.env.NODE_ENV === "production" && !configuredAdminPassword) {
       console.warn(
@@ -805,6 +828,15 @@ function seedInitialData(db: DatabaseSync) {
         `INSERT OR IGNORE INTO users (email, password_hash, full_name, role, college_branch, graduation_year)
          VALUES (?, ?, ?, 'admin', 'Placement Cell', '2026')`
       ).run(adminEmail, adminHash, "Placement Cell Admin");
+    }
+  } else if (configuredAdminPassword) {
+    // Keep seeded admin password in sync when ADMIN_PASSWORD is explicitly configured
+    if (!bcrypt.compareSync(configuredAdminPassword, adminExists.password_hash)) {
+      const updatedHash = bcrypt.hashSync(configuredAdminPassword, 10);
+      db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(
+        updatedHash,
+        adminExists.id
+      );
     }
   }
 
@@ -1202,8 +1234,12 @@ function seedInitialData(db: DatabaseSync) {
     }
   }
 
-  // Ensure full subscriptions for Raja Manohar (rajamanu2@gmail.com) and Puvvala Likhita (puvvalalikhita049@gmail.com)
-  try {
+  // Ensure personal demo/seed accounts only in non-production unless explicitly opted in
+  const shouldSeedPersonalAccounts =
+    process.env.SEED_PERSONAL_ACCOUNTS === "true" ||
+    process.env.NODE_ENV !== "production";
+  if (shouldSeedPersonalAccounts) {
+    try {
     const rajaUser = db
       .prepare("SELECT id FROM users WHERE lower(email) = 'rajamanu2@gmail.com' LIMIT 1")
       .get() as { id: number } | undefined;
@@ -1276,8 +1312,9 @@ function seedInitialData(db: DatabaseSync) {
            updated_at = datetime('now')`
       ).run(likhitaUser.id);
     }
-  } catch {
-    // Safe fallback during partial migrations
+    } catch {
+      // Safe fallback during partial migrations
+    }
   }
 }
 

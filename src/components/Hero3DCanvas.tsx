@@ -38,6 +38,12 @@ export function Hero3DCanvas({ height = 300, highlightLabel }: Hero3DCanvasProps
     let animId = 0;
     let rotY = 0;
     let rotX = 0.28;
+    let isVisible = true;
+    const motionQuery =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    let prefersReducedMotion = Boolean(motionQuery?.matches);
 
     const points: SpherePoint[] = [];
     const totalDots = 460;
@@ -193,13 +199,64 @@ export function Hero3DCanvas({ height = 300, highlightLabel }: Hero3DCanvasProps
         }
       }
 
-      animId = requestAnimationFrame(render);
+      if (!prefersReducedMotion && isVisible) {
+        animId = requestAnimationFrame(render);
+      } else {
+        animId = 0;
+      }
     };
 
-    animId = requestAnimationFrame(render);
+    const startLoop = () => {
+      if (prefersReducedMotion || !isVisible) {
+        if (!animId) render(0);
+        return;
+      }
+      if (!animId) {
+        animId = requestAnimationFrame(render);
+      }
+    };
+
+    const stopLoop = () => {
+      if (animId) {
+        cancelAnimationFrame(animId);
+        animId = 0;
+      }
+    };
+
+    const observer =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(
+            (entries) => {
+              const entry = entries[0];
+              isVisible = entry ? entry.isIntersecting : true;
+              if (isVisible && !prefersReducedMotion) {
+                startLoop();
+              } else {
+                stopLoop();
+              }
+            },
+            { threshold: 0.01 }
+          )
+        : null;
+    observer?.observe(canvas);
+
+    const handleMotionChange = (e: MediaQueryListEvent) => {
+      prefersReducedMotion = e.matches;
+      if (prefersReducedMotion) {
+        stopLoop();
+        render(0);
+      } else if (isVisible) {
+        startLoop();
+      }
+    };
+    motionQuery?.addEventListener?.("change", handleMotionChange);
+
+    startLoop();
 
     return () => {
-      cancelAnimationFrame(animId);
+      stopLoop();
+      observer?.disconnect();
+      motionQuery?.removeEventListener?.("change", handleMotionChange);
       window.removeEventListener("resize", resize);
     };
   }, [height, highlightLabel]);

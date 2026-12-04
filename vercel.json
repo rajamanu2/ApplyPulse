@@ -13,5 +13,11 @@
         "service": "web"
       }
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/scheduler/run",
+      "schedule": "0 6 * * *"
+    }
   ]
 }

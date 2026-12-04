@@ -9,6 +9,9 @@ import {
   inferRolesFromSkills,
   isCorruptedFieldValue,
   isCorruptedResumeText,
+  isSectionHeadingLike,
+  isValidCompanyName,
+  isValidJobTitle,
   normalizeAndDedupeSkills,
 } from "./resume-parser";
 
@@ -77,91 +80,12 @@ export const EMPTY_LINKEDIN_PROFILE: LinkedInProfileRecord = {
   syncedAt: "",
 };
 
-/**
- * Publicly indexed professional directory profile strictly keyed ONLY to
- * explicit handle `gathala-raja-manohar-7517a096` when LinkedIn serves authwall 999.
- * Zero synthetic fallback profiles exist here.
- */
-const PUBLIC_DIRECTORY_PROFILES: Record<string, Partial<LinkedInProfileRecord>> = {
-  "gathala-raja-manohar-7517a096": {
-    fullName: "Gathala Raja Manohar",
-    totalExperience: "7+ Years Experience",
-    headline:
-      "Senior Salesforce Developer (7+ Years Exp) | Field Service Lightning (FSL), Apex, LWC, Flows & Cloud Integrations",
-    location: "Bengaluru, Karnataka / Hyderabad, India",
-    about:
-      "Senior Salesforce Developer with 7+ years of professional experience across Salesforce CRM architecture, Field Service Lightning (FSL), Sales Cloud, Service Cloud, Apex classes & triggers, Lightning Web Components (LWC), Record-Triggered Flows, SOQL/SOSL, and enterprise REST/SOAP integrations.",
-    experience: [
-      {
-        title: "Senior Salesforce Developer",
-        company: "CR Infotech",
-        duration: "2021 – Present · Full-time",
-        location: "Bengaluru, Karnataka, India",
-        highlights: [
-          "Leading enterprise Salesforce CRM & Field Service Lightning (FSL) implementations using Apex, LWC, and declarative Flows.",
-          "Designed scalable REST/SOAP API integrations, governor-limit-safe trigger frameworks, and automated multi-stage approval processes.",
-          "Owned end-to-end technical delivery, code reviews, sandbox-to-production CI/CD releases, and client stakeholder architecture.",
-        ],
-      },
-      {
-        title: "Salesforce Developer (FSL & CRM Specialist)",
-        company: "Cerebraix / Enterprise Cloud Projects",
-        duration: "2018 – 2021 · Full-time",
-        location: "Bengaluru / Hyderabad, India",
-        highlights: [
-          "Implemented Sales Cloud, Service Cloud, and Field Service Lightning scheduling, work orders, service territories, and mobile flows.",
-          "Developed reusable Lightning Web Components (LWC), Aura modules, Batch/Queueable Apex jobs, and complex SOQL/SOSL queries.",
-          "Executed large-scale Data Loader migrations, custom object modeling, profiles, permission sets, and executive analytics dashboards.",
-        ],
-      },
-    ],
-    education: [
-      {
-        degree: "Master of Computer Applications (MCA)",
-        school: "Andhra University",
-        year: "Postgraduate",
-      },
-      {
-        degree: "B.Tech Civil Engineering",
-        school: "Engineering College",
-        year: "2018",
-      },
-    ],
-    certifications: [
-      {
-        name: "Salesforce Certified Platform Developer I",
-        issuer: "Salesforce",
-        date: "Verified",
-      },
-      {
-        name: "Salesforce Certified Administrator",
-        issuer: "Salesforce",
-        date: "Verified",
-      },
-      {
-        name: "Salesforce Field Service Lightning (FSL) Specialist",
-        issuer: "Salesforce",
-        date: "Verified",
-      },
-    ],
-    topSkills: [
-      "Salesforce",
-      "Field Service Lightning (FSL)",
-      "Salesforce Admin",
-      "Apex",
-      "LWC",
-      "SOQL",
-      "Flows",
-      "Sales Cloud",
-      "Service Cloud",
-      "REST API",
-      "JavaScript",
-      "SQL",
-      "Git",
-      "Agile / Scrum",
-    ],
-  },
-};
+const LEGACY_SYNTHETIC_COMPANY_RE =
+  /CR Infotech|Cerebraix|RN Placement & Technical Cohort|RN Digital Engineering Cohort|RN Placement & Cloud Center/i;
+
+function isLegacySyntheticCompany(company: string): boolean {
+  return Boolean(company && LEGACY_SYNTHETIC_COMPANY_RE.test(company));
+}
 
 export function sanitizeLinkedInUrl(rawUrl: string): { publicUrl: string; handle: string } {
   let cleaned = (rawUrl || "").trim();
@@ -276,6 +200,30 @@ export function doesResumeMatchStudentIdentity(
   return true;
 }
 
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;|&#x27;/gi, "'")
+    .replace(/&#x2F;/gi, "/")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractMetaContent(html: string, attr: string, name: string): string {
+  const re1 = new RegExp(
+    `<meta[^>]+${attr}=["']${name}["'][^>]+content=["']([^"']+)["']`,
+    "i"
+  );
+  const re2 = new RegExp(
+    `<meta[^>]+content=["']([^"']+)["'][^>]+${attr}=["']${name}["']`,
+    "i"
+  );
+  return decodeHtmlEntities(html.match(re1)?.[1] || html.match(re2)?.[1] || "");
+}
+
 async function tryFetchPublicLinkedInMeta(publicUrl: string): Promise<{
   title?: string;
   description?: string;
@@ -285,11 +233,14 @@ async function tryFetchPublicLinkedInMeta(publicUrl: string): Promise<{
   if (!publicUrl) return {};
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2800);
+    const timer = setTimeout(() => controller.abort(), 3200);
     const res = await fetch(publicUrl, {
       method: "GET",
       headers: {
-        Accept: "text/html,application/xhtml+xml",
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
       },
       redirect: "follow",
       signal: controller.signal,
@@ -297,16 +248,16 @@ async function tryFetchPublicLinkedInMeta(publicUrl: string): Promise<{
     clearTimeout(timer);
 
     if (!res.ok) return {};
-    const html = (await res.text()).slice(0, 80000);
-    if (/authwall|login-submit|ua-challenge/i.test(html)) return {};
+    const html = (await res.text()).slice(0, 120000);
+    if (/authwall|login-submit|ua-challenge|checkpoint\/challenge/i.test(html)) return {};
 
     const ogTitle =
-      html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] || "";
+      extractMetaContent(html, "property", "og:title") ||
+      decodeHtmlEntities(html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] || "");
     const ogDesc =
-      html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
-      "";
-    const ogImg =
-      html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1] || "";
+      extractMetaContent(html, "property", "og:description") ||
+      extractMetaContent(html, "name", "description");
+    const ogImg = extractMetaContent(html, "property", "og:image");
 
     let headline = "";
     if (ogTitle.includes(" - ")) {
@@ -365,6 +316,49 @@ function inferCertIssuer(certName: string): string {
   return "Certification Authority";
 }
 
+const LOCATION_LINE_RE =
+  /\b(visakhapatnam|hyderabad|bangalore|bengaluru|chennai|pune|mumbai|delhi|noida|gurugram|kolkata|ahmedabad|jaipur|kochi|trivandrum|coimbatore|indore|bhubaneswar|andhra pradesh|telangana|karnataka|tamil nadu|maharashtra|india|paderu|araku|remote|hybrid|on-site|united states|usa|uk|canada|singapore|dubai|uae)\b/i;
+
+function isLikelyLocationLine(ln: string): boolean {
+  if (!ln || ln.length < 2 || ln.length > 65) return false;
+  if (/[.!?]$/.test(ln) || /@|https?:\/\//i.test(ln)) return false;
+  if (
+    /^(developed|built|designed|implemented|led|managed|created|worked|responsible|architected|collaborated|automated|owned|executed|show all|skills:)/i.test(
+      ln
+    )
+  ) {
+    return false;
+  }
+  return LOCATION_LINE_RE.test(ln) || /^[A-Z][A-Za-z\s.-]+,\s*[A-Z][A-Za-z\s.-]+/.test(ln);
+}
+
+const ORG_SUFFIX_OR_PROGRAM_RE =
+  /\b(solutions|technologies|systems|services|infotech|softech|labs|inc|ltd|pvt|llc|corp|experts|group|ventures|consulting|studios|digital|global|networks|google\s+developer\s+experts)\b/i;
+
+function isLikelyCompanyOrgName(ln: string): boolean {
+  return Boolean(ln && ORG_SUFFIX_OR_PROGRAM_RE.test(ln));
+}
+
+function isNonCompanyOrTitleLine(ln: string): boolean {
+  if (!ln || ln.length < 2) return true;
+  if (isSectionHeadingLike(ln) || !isValidCompanyName(ln)) return true;
+  if (
+    /^(full-time|part-time|internship|contract|freelance|self-employed)\s*·/i.test(ln) ||
+    /^\d+\s+(?:yrs?|years?)(?:\s+\d+\s+(?:mos?|months?))?$/i.test(ln) ||
+    /^(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)/i.test(
+      ln
+    ) ||
+    isLikelyLocationLine(ln) ||
+    /^(developed|built|designed|implemented|led|managed|created|worked|responsible|architected|collaborated|automated|owned|executed|show all|skills:|client:)/i.test(
+      ln
+    ) ||
+    /[.!?]$/.test(ln)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function parseRichSectionsFromProfileText(
   text: string,
   fallbackGradYear: string
@@ -390,7 +384,13 @@ function parseRichSectionsFromProfileText(
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.replace(/^[•▪◦\-*]\s*/, "").replace(/\s+/g, " ").trim())
-    .filter((l) => l.length > 1 && !/^\|\s*\d+$/.test(l) && !/\|\s*\d+$/.test(l));
+    .filter(
+      (l) =>
+        l.length > 1 &&
+        !/^\|\s*\d+$/.test(l) &&
+        !/\|\s*\d+$/.test(l) &&
+        !/^Page\s+\d+\s+of\s+\d+$/i.test(l)
+    );
 
   let headline = "";
   let location = "";
@@ -400,7 +400,53 @@ function parseRichSectionsFromProfileText(
   const certifications: LinkedInCertificationItem[] = [];
   const seenCertNames = new Set<string>();
 
-  for (const ln of lines.slice(0, 14)) {
+  const roleWordRe =
+    /\b(developer|engineer|admin|administrator|analyst|consultant|scientist|intern|trainee|lead|specialist|associate|manager|architect|designer|tester|sdet|sde|devops|sre|scrum\s+master|expert|mentor)\b/i;
+
+  // Scan top header (skipping LinkedIn PDF sidebar sections like Contact, Top Skills, Certifications)
+  let inSidebar = false;
+  for (const ln of lines.slice(0, 45)) {
+    const normTop = ln
+      .replace(/\([^)]*\)/g, "")
+      .replace(/[:\-–—|]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+
+    if (
+      /^(contact|top\s+skills|skills|technical\s+skills|certifications?|licenses?\s*(?:&|and)\s*certifications?|languages|honors?\s*(?:&|and|-)\s*awards?|publications?)$/.test(
+        normTop
+      )
+    ) {
+      inSidebar = true;
+      continue;
+    }
+    if (
+      /^(professional\s+summary|summary|about|experience|work\s+experience|professional\s+experience|education)$/.test(
+        normTop
+      )
+    ) {
+      if (normTop === "experience" || normTop === "education") break;
+      inSidebar = false;
+      continue;
+    }
+
+    if (inSidebar) {
+      // Main column in LinkedIn PDF often starts with Name + Headline ("Role | Certs...")
+      if (
+        !headline &&
+        ln.includes("|") &&
+        ln.length >= 16 &&
+        ln.length <= 150 &&
+        !/gmail\.com|@|https?:\/\/|^\+?\d/i.test(ln) &&
+        roleWordRe.test(ln)
+      ) {
+        headline = ln;
+        inSidebar = false;
+      }
+      continue;
+    }
+
     if (
       !headline &&
       ln.length >= 16 &&
@@ -416,9 +462,7 @@ function parseRichSectionsFromProfileText(
     }
     if (
       !location &&
-      /\b(visakhapatnam|hyderabad|bangalore|bengaluru|chennai|pune|mumbai|delhi|noida|gurugram|kolkata|andhra pradesh|telangana|karnataka|india|paderu|araku|remote)\b/i.test(
-        ln
-      ) &&
+      LOCATION_LINE_RE.test(ln) &&
       ln.length <= 85 &&
       !ln.includes("@")
     ) {
@@ -435,6 +479,7 @@ function parseRichSectionsFromProfileText(
     | "certifications"
     | "skills" = "top";
   let currentExp: LinkedInExperienceItem | null = null;
+  let groupedCompany = "";
   const eduSectionLines: string[] = [];
 
   const pushCert = (rawName: string, credentialId?: string, dateStr?: string) => {
@@ -528,7 +573,7 @@ function parseRichSectionsFromProfileText(
     }
     if (
       ln.length <= 65 &&
-      /^(technical\s+skills|skills|top\s+skills|core\s+skills|key\s+skills|skills\s*(?:&|and)\s*tools|core\s+competencies|declaration|honors?\s*(?:&|and)\s*awards?|languages)$/.test(
+      /^(technical\s+skills|skills|top\s+skills|core\s+skills|key\s+skills|skills\s*(?:&|and)\s*tools|core\s+competencies|declaration|honors?\s*(?:&|and|-)\s*awards?|publications?|volunteering|languages|contact)$/.test(
         normHeading
       )
     ) {
@@ -536,6 +581,7 @@ function parseRichSectionsFromProfileText(
         experience.push(currentExp);
         currentExp = null;
       }
+      groupedCompany = "";
       section = "skills";
       continue;
     }
@@ -573,18 +619,29 @@ function parseRichSectionsFromProfileText(
     }
 
     if (section === "experience") {
+      // Track grouped multi-role company header (e.g. "ATBOD" followed by "Full-time · 2 yrs 3 mos" or "2 yrs 3 mos")
+      const nextLine = lines[i + 1] || "";
+      if (
+        !isNonCompanyOrTitleLine(ln) &&
+        ln.length <= 65 &&
+        (/^(full-time|part-time|internship|contract|freelance|self-employed)\s*·\s*\d+/i.test(nextLine) ||
+          /^\d+\s+(?:yrs?|years?)(?:\s+\d+\s+(?:mos?|months?))?$/i.test(nextLine))
+      ) {
+        groupedCompany = ln;
+        continue;
+      }
+
       // Pattern 1: "Role Title | Company Name" or "Role Title — Company Name (2024 – Present)" or "Company - Role"
       const roleSepCompany = ln.match(
         /^([A-Za-z][A-Za-z0-9 /&,.+#()-]{3,65}?)\s+(?:\||—|–|-|\bat\b)\s+([A-Z][A-Za-z0-9 &.,'()-]{2,70})$/
       );
-      const roleWordRe =
-        /\b(developer|engineer|admin|administrator|analyst|consultant|scientist|intern|trainee|lead|specialist|associate|manager|architect|designer|tester|sdet|sde|devops|sre|scrum\s+master)\b/i;
       if (
         roleSepCompany &&
         !/^company\s*\|\s*client/i.test(ln) &&
         roleWordRe.test(`${roleSepCompany[1]} ${roleSepCompany[2]}`)
       ) {
         if (currentExp) experience.push(currentExp);
+        groupedCompany = "";
         const rawLeft = roleSepCompany[1].trim();
         const rawRight = roleSepCompany[2].trim();
         const inlineDur = rawRight.match(/\(([^)]*(?:19|20)\d{2}[^)]*)\)$/);
@@ -595,14 +652,18 @@ function parseRichSectionsFromProfileText(
           nextLn.match(
             /\b(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]|\bto\b)\s*(?:Present|Current|Now|Ongoing|Till\s*Date|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2})/i
           )?.[0];
-        const leftIsRole = roleWordRe.test(rawLeft);
-        currentExp = {
-          title: leftIsRole ? rawLeft : cleanRight,
-          company: leftIsRole ? cleanRight : rawLeft,
-          duration: durMatch || "Full-time",
-          location: location || "India",
-          highlights: [],
-        };
+        const leftIsRole = roleWordRe.test(rawLeft) && !isLikelyCompanyOrgName(rawLeft);
+        const candTitle = leftIsRole ? rawLeft : cleanRight;
+        const candCompany = leftIsRole ? cleanRight : rawLeft;
+        if (isValidJobTitle(candTitle) && isValidCompanyName(candCompany)) {
+          currentExp = {
+            title: candTitle,
+            company: candCompany,
+            duration: durMatch || "Full-time",
+            location: location || "India",
+            highlights: [],
+          };
+        }
         continue;
       }
 
@@ -611,16 +672,21 @@ function parseRichSectionsFromProfileText(
         /^([A-Za-z0-9 &.,'()-]{2,60})\s*·\s*(Full-time|Part-time|Internship|Contract|Freelance|Self-employed)/i
       );
       if (linkedInWebCompany && i >= 1) {
-        if (currentExp) experience.push(currentExp);
-        const prevTitle = lines[i - 1] || "Software Engineer";
-        const nextDur = lines[i + 1] || "";
-        currentExp = {
-          title: prevTitle.slice(0, 70),
-          company: linkedInWebCompany[1].trim(),
-          duration: nextDur.split("·")[0]?.trim() || linkedInWebCompany[2],
-          location: (lines[i + 2] || location || "India").slice(0, 60),
-          highlights: [],
-        };
+        const compCand = linkedInWebCompany[1].trim();
+        const titleCand = (lines[i - 1] || "Software Engineer").slice(0, 70);
+        if (isValidCompanyName(compCand) && isValidJobTitle(titleCand)) {
+          if (currentExp) experience.push(currentExp);
+          groupedCompany = "";
+          const nextDur = lines[i + 1] || "";
+          const locCand = lines[i + 2] || "";
+          currentExp = {
+            title: titleCand,
+            company: compCand,
+            duration: nextDur.split("·")[0]?.trim() || linkedInWebCompany[2],
+            location: isLikelyLocationLine(locCand) ? locCand.slice(0, 60) : location || "India",
+            highlights: [],
+          };
+        }
         continue;
       }
 
@@ -633,16 +699,48 @@ function parseRichSectionsFromProfileText(
         if (currentExp && currentExp.duration === dateRangeOnly[1]) {
           continue;
         }
-        if (currentExp) experience.push(currentExp);
-        const candTitle = lines[i - 2].slice(0, 70);
-        const candCompany = lines[i - 1].slice(0, 70);
-        currentExp = {
-          title: candTitle,
-          company: candCompany,
-          duration: dateRangeOnly[1],
-          location: location || "India",
-          highlights: [],
-        };
+        const cand1 = lines[i - 2].slice(0, 70);
+        const cand2 = lines[i - 1].slice(0, 70);
+        let resolvedTitle = cand1;
+        let resolvedCompany = cand2;
+
+        const cand1IsOrg = isLikelyCompanyOrgName(cand1);
+        const cand2IsOrg = isLikelyCompanyOrgName(cand2);
+        const cand1IsRole = roleWordRe.test(cand1) && !cand1IsOrg;
+        const cand2IsRole = roleWordRe.test(cand2) && !cand2IsOrg;
+
+        if (groupedCompany && isNonCompanyOrTitleLine(cand1)) {
+          resolvedCompany = groupedCompany;
+          resolvedTitle = cand2;
+        } else if (cand1IsOrg && !cand2IsOrg && !isNonCompanyOrTitleLine(cand1)) {
+          // Org name (e.g. "Google Developer Experts") on lines[i - 2], role (e.g. "Community Mentor") on lines[i - 1]
+          resolvedCompany = cand1;
+          resolvedTitle = cand2;
+        } else if (cand2IsRole && !cand1IsRole && !isNonCompanyOrTitleLine(cand1)) {
+          // LinkedIn PDF order: Company on lines[i - 2], Title on lines[i - 1], Date on lines[i]
+          resolvedCompany = cand1;
+          resolvedTitle = cand2;
+        } else if (cand1IsRole && !cand2IsRole && !isNonCompanyOrTitleLine(cand2)) {
+          // Resume order: Title on lines[i - 2], Company on lines[i - 1], Date on lines[i]
+          resolvedTitle = cand1;
+          resolvedCompany = cand2;
+        } else if (isNonCompanyOrTitleLine(cand1) && !isNonCompanyOrTitleLine(cand2)) {
+          // Only one valid line above date (e.g. "Google Developer Experts")
+          resolvedCompany = cand2;
+          resolvedTitle = cand2;
+        }
+
+        if (isValidJobTitle(resolvedTitle) && isValidCompanyName(resolvedCompany)) {
+          if (currentExp) experience.push(currentExp);
+          const locCand = lines[i + 1] || "";
+          currentExp = {
+            title: resolvedTitle,
+            company: resolvedCompany,
+            duration: dateRangeOnly[1],
+            location: isLikelyLocationLine(locCand) ? locCand.slice(0, 60) : location || "India",
+            highlights: [],
+          };
+        }
         continue;
       }
 
@@ -691,9 +789,9 @@ function parseRichSectionsFromProfileText(
     headline,
     location,
     about: aboutBullets.join(" "),
-    experience: experience.slice(0, 6),
-    education: education.slice(0, 4),
-    certifications: certifications.slice(0, 8),
+    experience: experience.slice(0, 12),
+    education: education.slice(0, 6),
+    certifications: certifications.slice(0, 10),
   };
 }
 
@@ -727,10 +825,27 @@ function parseSafeJsonArray(raw: unknown): string[] {
   }
 }
 
+function isInvalidStoredCompany(company: string): boolean {
+  const clean = (company || "").trim();
+  if (!clean) return false;
+  return isLegacySyntheticCompany(clean) || !isValidCompanyName(clean);
+}
+
+function isInvalidStoredTitle(title: string): boolean {
+  const clean = (title || "").trim();
+  if (!clean) return false;
+  return !isValidJobTitle(clean);
+}
+
 function buildExplicitProfileExperience(row: Record<string, unknown>, projectsFromResume: string[]): LinkedInExperienceItem[] {
   const out: LinkedInExperienceItem[] = [];
-  const currentCompany = String(row.current_company || "").trim();
-  const currentDesignation = String(row.current_designation || "").trim();
+  const rawCompany = String(row.current_company || "").trim();
+  const rawDesignation = String(row.current_designation || "").trim();
+  const currentCompany = isInvalidStoredCompany(rawCompany) ? "" : rawCompany;
+  const currentDesignation =
+    isInvalidStoredCompany(rawCompany) || isInvalidStoredTitle(rawDesignation)
+      ? ""
+      : rawDesignation;
   const yearsOfExp = String(row.years_of_experience || "").trim();
   const internshipSummary = String(row.internship_summary || "").trim();
   const storedProjects = parseSafeJsonArray(row.academic_projects_json);
@@ -768,6 +883,31 @@ function buildExplicitProfileExperience(row: Record<string, unknown>, projectsFr
   return out;
 }
 
+function normalizeLiveExperience(items: unknown): LinkedInExperienceItem[] {
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const rec = item as Record<string, unknown>;
+      const title = String(rec.title || "").trim();
+      const company = String(rec.company || "").trim();
+      if (!title && !company) return null;
+      if (isLegacySyntheticCompany(company) || !isValidCompanyName(company) || !isValidJobTitle(title)) {
+        return null;
+      }
+      return {
+        title: title || "Software Engineer",
+        company: company || "Independent",
+        duration: String(rec.duration || "Full-time").trim(),
+        location: String(rec.location || "India").trim(),
+        highlights: Array.isArray(rec.highlights)
+          ? rec.highlights.map((h) => String(h || "").trim()).filter(Boolean).slice(0, 5)
+          : [],
+      };
+    })
+    .filter((x): x is LinkedInExperienceItem => x !== null);
+}
+
 function assembleLinkedInRecord(params: {
   row: Record<string, unknown>;
   publicUrl: string;
@@ -780,14 +920,30 @@ function assembleLinkedInRecord(params: {
   const { row, publicUrl, handle, sourceText, publicMeta, livePayload, syncMethod } = params;
 
   const isDirectUpload =
-    syncMethod === "linkedin_pdf_export" || syncMethod === "linkedin_pasted_profile";
+    syncMethod === "linkedin_pdf_export" ||
+    syncMethod === "linkedin_pasted_profile" ||
+    syncMethod === "linkedin_live_tab";
 
-  // Directory profile ONLY applies to exact handle `gathala-raja-manohar-7517a096` when no conflicting PDF was uploaded
-  const rawDirProfile =
-    handle.toLowerCase() === "gathala-raja-manohar-7517a096"
-      ? PUBLIC_DIRECTORY_PROFILES["gathala-raja-manohar-7517a096"]
-      : undefined;
-  const dirProfile = isDirectUpload && sourceText.trim().length > 40 ? undefined : rawDirProfile;
+  const liveExperience = normalizeLiveExperience(livePayload?.experience);
+  const liveEducation: LinkedInEducationItem[] = Array.isArray(livePayload?.education)
+    ? livePayload.education
+        .map((ed) => ({
+          degree: String(ed?.degree || "").trim(),
+          school: String(ed?.school || "").trim() || "University / Institute",
+          year: String(ed?.year || "").trim(),
+        }))
+        .filter((ed) => ed.degree.length > 0)
+    : [];
+  const liveCertifications: LinkedInCertificationItem[] = Array.isArray(livePayload?.certifications)
+    ? livePayload.certifications
+        .map((c) => ({
+          name: String(c?.name || "").trim(),
+          issuer: String(c?.issuer || "").trim() || inferCertIssuer(String(c?.name || "")),
+          credentialId: c?.credentialId ? String(c.credentialId).trim() : undefined,
+          date: c?.date ? String(c.date).trim() : undefined,
+        }))
+        .filter((c) => c.name.length > 0)
+    : [];
 
   const gradYearStr = String(row.graduation_year || "");
   const parsedSections = parseRichSectionsFromProfileText(sourceText, gradYearStr);
@@ -805,9 +961,7 @@ function assembleLinkedInRecord(params: {
         ? extractedSkills
         : extractedSkills.length > 0
           ? [...extractedSkills, ...existingSkills]
-          : dirProfile?.topSkills && dirProfile.topSkills.length > 0
-            ? dirProfile.topSkills
-            : existingSkills
+          : existingSkills
   ).slice(0, 28);
 
   const headlineHint = [
@@ -816,8 +970,10 @@ function assembleLinkedInRecord(params: {
     structuredFields.headline,
     structuredFields.currentDesignation,
     parsedSections.experience[0]?.title,
-    dirProfile?.headline,
-    String(row.current_designation || ""),
+    liveExperience[0]?.title,
+    isLegacySyntheticCompany(String(row.current_company || ""))
+      ? ""
+      : String(row.current_designation || ""),
     String(row.headline || ""),
   ]
     .filter((v): v is string => Boolean(v && v.trim()))
@@ -833,8 +989,7 @@ function assembleLinkedInRecord(params: {
   const handleFullName = humanizeLinkedInHandle(handle);
   const currentUserName = String(row.full_name || "").trim();
   const resolvedFullName =
-    livePayload?.fullName ||
-    dirProfile?.fullName ||
+    (livePayload?.fullName || "").trim() ||
     publicMeta?.title ||
     currentUserName ||
     structuredFields.fullName ||
@@ -848,10 +1003,9 @@ function assembleLinkedInRecord(params: {
     existingHeadline === "Software Engineer & B.Tech Civil Graduate";
 
   const resolvedHeadline =
-    livePayload?.headline ||
+    (livePayload?.headline || "").trim() ||
     parsedSections.headline ||
     structuredFields.headline ||
-    dirProfile?.headline ||
     publicMeta?.headline ||
     (!isGenericHeadline && !isDirectUpload
       ? existingHeadline
@@ -866,15 +1020,13 @@ function assembleLinkedInRecord(params: {
   const candidateTrack = String(row.candidate_track || "student_passout");
   const explicitYears = String(row.years_of_experience || "").trim();
 
-  // Strictly truthful experience, education, and certifications — ZERO invented cohorts or fake certs!
+  // Strictly truthful experience, education, and certifications — ZERO hardcoded mock companies!
   const experience: LinkedInExperienceItem[] =
-    livePayload?.experience && livePayload.experience.length > 0
-      ? livePayload.experience
+    liveExperience.length > 0
+      ? liveExperience
       : parsedSections.experience.length > 0
         ? parsedSections.experience
-        : dirProfile?.experience && dirProfile.experience.length > 0
-          ? dirProfile.experience
-          : buildExplicitProfileExperience(row, structuredFields.projects);
+        : buildExplicitProfileExperience(row, structuredFields.projects);
 
   const rawFallbackBranch = String(row.college_branch || "").trim();
   const fallbackBranch = isCorruptedFieldValue(rawFallbackBranch) ? "" : rawFallbackBranch;
@@ -886,41 +1038,37 @@ function assembleLinkedInRecord(params: {
     })
   );
   const education: LinkedInEducationItem[] =
-    livePayload?.education && livePayload.education.length > 0
-      ? livePayload.education
+    liveEducation.length > 0
+      ? liveEducation
       : parsedSections.education.length > 0
         ? parsedSections.education
         : structuredEducationItems.length > 0
           ? structuredEducationItems
-          : dirProfile?.education && dirProfile.education.length > 0
-            ? dirProfile.education
-            : structuredFields.education
+          : structuredFields.education
+            ? [
+                {
+                  degree: structuredFields.education,
+                  school: "University / Institute",
+                  year: structuredFields.graduationYear || formatGradYearClean(gradYearStr),
+                },
+              ]
+            : fallbackBranch
               ? [
                   {
-                    degree: structuredFields.education,
+                    degree: fallbackBranch,
                     school: "University / Institute",
-                    year: structuredFields.graduationYear || formatGradYearClean(gradYearStr),
+                    year: formatGradYearClean(gradYearStr),
                   },
                 ]
-              : fallbackBranch
-                ? [
-                    {
-                      degree: fallbackBranch,
-                      school: "University / Institute",
-                      year: formatGradYearClean(gradYearStr),
-                    },
-                  ]
-                : [];
+              : [];
 
-  // Certifications: strictly 0 (`[]`) when user has none in LinkedIn / Resume / verified directory handle!
+  // Certifications: strictly `[]` when user has none in LinkedIn / Resume!
   const certifications: LinkedInCertificationItem[] =
-    livePayload?.certifications && livePayload.certifications.length > 0
-      ? livePayload.certifications
+    liveCertifications.length > 0
+      ? liveCertifications
       : parsedSections.certifications.length > 0
         ? parsedSections.certifications
-        : dirProfile?.certifications && dirProfile.certifications.length > 0
-          ? dirProfile.certifications
-          : [];
+        : [];
 
   // Truthful totalExperience: never fabricate "7+ Years" on a passout student,
   // and never downgrade an experienced candidate (e.g. 7+ Years) to 3+ Years or Fresher!
@@ -930,9 +1078,7 @@ function assembleLinkedInRecord(params: {
       : 0;
   let resolvedTotalExperience = "";
   if (livePayload?.totalExperience) {
-    resolvedTotalExperience = livePayload.totalExperience;
-  } else if (dirProfile?.totalExperience) {
-    resolvedTotalExperience = dirProfile.totalExperience;
+    resolvedTotalExperience = String(livePayload.totalExperience).trim();
   } else if (structuredFields.totalYearsExperience) {
     resolvedTotalExperience = /experience|exp/i.test(structuredFields.totalYearsExperience)
       ? structuredFields.totalYearsExperience
@@ -953,9 +1099,8 @@ function assembleLinkedInRecord(params: {
   }
 
   const resolvedAbout =
-    livePayload?.about ||
+    (livePayload?.about || "").trim() ||
     parsedSections.about ||
-    dirProfile?.about ||
     publicMeta?.description ||
     (mergedSkills.length > 0
       ? `${resolvedFullName} — ${resolvedHeadline} (${resolvedTotalExperience}), skilled in ${mergedSkills
@@ -964,8 +1109,7 @@ function assembleLinkedInRecord(params: {
       : `${resolvedFullName} — ${resolvedHeadline} (${resolvedTotalExperience}).`);
 
   const resolvedLocation =
-    livePayload?.location ||
-    dirProfile?.location ||
+    (livePayload?.location || "").trim() ||
     parsedSections.location ||
     (row.center && String(row.center).trim() ? `${String(row.center).trim()}, India` : "India");
 
@@ -1115,6 +1259,11 @@ export async function syncLinkedInProfileForStudent(
 
   if (options?.pdfBuffer && options.pdfFilename) {
     sourceText = extractTextFromBuffer(options.pdfBuffer, options.pdfFilename);
+    if (!sourceText.trim() || isCorruptedResumeText(sourceText)) {
+      throw new Error(
+        "Could not extract readable text from the uploaded LinkedIn PDF. Please export a text-based PDF or paste your profile text."
+      );
+    }
     syncMethod = "linkedin_pdf_export";
   } else if (sourceText) {
     syncMethod = "linkedin_pasted_profile";
@@ -1177,13 +1326,37 @@ export async function syncLinkedInProfileForStudent(
 
   const topExp = record.experience[0];
   const isSyntheticProjectExp =
-    topExp && /academic\s*&\s*engineering\s*capstone/i.test(topExp.title);
+    topExp &&
+    (/academic\s*&\s*engineering\s*capstone/i.test(topExp.title) ||
+      isLegacySyntheticCompany(topExp.company));
   const resolvedCurrentCompany =
     structuredFromSource.currentCompany ||
     (!isSyntheticProjectExp ? topExp?.company || "" : "");
   const resolvedCurrentDesignation =
     structuredFromSource.currentDesignation ||
     (!isSyntheticProjectExp ? topExp?.title || "" : "");
+  const existingYears = String(row.years_of_experience || "").trim();
+  const existingCompany = String(row.current_company || "").trim();
+  const existingDesignation = String(row.current_designation || "").trim();
+  const hadLegacyCompany =
+    isInvalidStoredCompany(existingCompany) ||
+    isInvalidStoredTitle(existingDesignation);
+  const allowOverwriteExisting = isDirectUploadSync || Boolean(options?.livePayload);
+
+  const safeYearsUpdate =
+    resolvedYearsOfExp && (!existingYears || allowOverwriteExisting)
+      ? resolvedYearsOfExp
+      : "";
+  const safeCompanyUpdate =
+    resolvedCurrentCompany &&
+    (!existingCompany || hadLegacyCompany || allowOverwriteExisting)
+      ? resolvedCurrentCompany
+      : "";
+  const safeDesignationUpdate =
+    resolvedCurrentDesignation &&
+    (!existingDesignation || hadLegacyCompany || allowOverwriteExisting)
+      ? resolvedCurrentDesignation
+      : "";
 
   db.prepare(
     `UPDATE student_profiles
@@ -1191,8 +1364,8 @@ export async function syncLinkedInProfileForStudent(
          headline = ?,
          experience_level = CASE WHEN ? != '' THEN ? ELSE experience_level END,
          years_of_experience = CASE WHEN ? != '' THEN ? ELSE years_of_experience END,
-         current_company = CASE WHEN ? != '' THEN ? ELSE current_company END,
-         current_designation = CASE WHEN ? != '' THEN ? ELSE current_designation END,
+         current_company = CASE WHEN ? != '' THEN ? WHEN ? = 1 THEN '' ELSE current_company END,
+         current_designation = CASE WHEN ? != '' THEN ? WHEN ? = 1 THEN '' ELSE current_designation END,
          skills_json = ?,
          target_roles_json = ?,
          linkedin_profile_json = ?,
@@ -1204,12 +1377,14 @@ export async function syncLinkedInProfileForStudent(
     record.headline,
     record.totalExperience,
     record.totalExperience,
-    resolvedYearsOfExp,
-    resolvedYearsOfExp,
-    resolvedCurrentCompany,
-    resolvedCurrentCompany,
-    resolvedCurrentDesignation,
-    resolvedCurrentDesignation,
+    safeYearsUpdate,
+    safeYearsUpdate,
+    safeCompanyUpdate,
+    safeCompanyUpdate,
+    hadLegacyCompany ? 1 : 0,
+    safeDesignationUpdate,
+    safeDesignationUpdate,
+    hadLegacyCompany ? 1 : 0,
     JSON.stringify(record.topSkills),
     JSON.stringify(inferredRoles),
     JSON.stringify(record),
@@ -1278,9 +1453,14 @@ export function syncStoredLinkedInProfileWithEdits(userId: number): LinkedInProf
       ]
     : existing.education.filter((ed) => !isCorruptedFieldValue(ed.degree));
 
-  const currentCompany = String(row.current_company || "").trim();
-  const currentDesignation = String(row.current_designation || "").trim();
-  let updatedExperience = existing.experience;
+  const rawComp = String(row.current_company || "").trim();
+  const rawDesig = String(row.current_designation || "").trim();
+  const currentCompany = isInvalidStoredCompany(rawComp) ? "" : rawComp;
+  const currentDesignation =
+    isInvalidStoredCompany(rawComp) || isInvalidStoredTitle(rawDesig) ? "" : rawDesig;
+  let updatedExperience = existing.experience.filter(
+    (e) => !isInvalidStoredCompany(e.company) && !isInvalidStoredTitle(e.title)
+  );
   if (currentCompany || currentDesignation) {
     const topItem: LinkedInExperienceItem = {
       title: currentDesignation || existing.experience[0]?.title || "Software Engineer",
@@ -1352,12 +1532,16 @@ export function ensureLinkedInProfileSync(userId: number): LinkedInProfileRecord
     isCorruptedResumeText(rawResumeText) ||
     existing.education.some((ed) => isCorruptedFieldValue(ed.degree));
 
+  const hadLegacyCompany =
+    isInvalidStoredCompany(String(row.current_company || "")) ||
+    isInvalidStoredTitle(String(row.current_designation || ""));
   const hasLegacySyntheticItems =
+    hadLegacyCompany ||
     existing.experience.some(
       (e) =>
-        /RN Placement & Technical Cohort|RN Digital Engineering Cohort|RN Placement & Cloud Center/i.test(
-          e.company
-        ) || /Active Cohort/i.test(e.duration)
+        isInvalidStoredCompany(e.company) ||
+        isInvalidStoredTitle(e.title) ||
+        /Active Cohort/i.test(e.duration)
     ) ||
     existing.certifications.some((c) =>
       /Verified Skill Credential|Placement Readiness Certification/i.test(`${c.issuer} ${c.name}`)
@@ -1401,14 +1585,20 @@ export function ensureLinkedInProfileSync(userId: number): LinkedInProfileRecord
   db.prepare(
     `UPDATE student_profiles
      SET headline = CASE WHEN headline = '' OR headline LIKE '%Job Seeker%' OR ? = 1 THEN ? ELSE headline END,
+         current_company = CASE WHEN ? = 1 THEN ? ELSE current_company END,
+         current_designation = CASE WHEN ? = 1 THEN ? ELSE current_designation END,
          skills_json = ?,
          target_roles_json = ?,
          linkedin_profile_json = ?,
          linkedin_synced_at = ?
      WHERE user_id = ?`
   ).run(
-    hasCorruptedData ? 1 : 0,
+    hasCorruptedData || hasLegacySyntheticItems ? 1 : 0,
     record.headline,
+    hadLegacyCompany ? 1 : 0,
+    structuredFromSource.currentCompany || record.experience[0]?.company || "",
+    hadLegacyCompany ? 1 : 0,
+    structuredFromSource.currentDesignation || record.experience[0]?.title || "",
     JSON.stringify(record.topSkills),
     JSON.stringify(rolesToSave),
     JSON.stringify(record),

@@ -38,6 +38,14 @@ export async function POST() {
       channel: "hr_email",
     });
 
+    const isGmailSmtp =
+      (profile.smtp_host || "").toLowerCase().includes("gmail") ||
+      profile.smtp_user.toLowerCase().endsWith("@gmail.com") ||
+      profile.smtp_user.toLowerCase().endsWith("@googlemail.com");
+    const cleanSmtpPass = isGmailSmtp
+      ? profile.smtp_pass.replace(/[\s-]+/g, "")
+      : profile.smtp_pass.trim();
+
     const res = await sendHrEmail({
       to: profile.smtp_user || profile.email,
       subject: `[Test Preview] ${generated.subject}`,
@@ -52,7 +60,7 @@ export async function POST() {
         host: profile.smtp_host,
         port: profile.smtp_port,
         user: profile.smtp_user,
-        pass: profile.smtp_pass,
+        pass: cleanSmtpPass,
       },
       requireAttachment: false,
     });

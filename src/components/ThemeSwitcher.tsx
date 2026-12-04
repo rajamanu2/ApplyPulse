@@ -13,7 +13,15 @@ export function ThemeSwitcher() {
   const [theme, setTheme] = useState<string>("obsidian-gold");
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("applypulse_theme") || "obsidian-gold";
+    let saved = "obsidian-gold";
+    try {
+      const stored = window.localStorage.getItem("applypulse_theme");
+      if (stored && THEMES.some((t) => t.id === stored)) {
+        saved = stored;
+      }
+    } catch {
+      // Ignore storage errors in restricted browsing contexts
+    }
     setTheme(saved);
     document.documentElement.setAttribute("data-theme", saved);
   }, []);
@@ -21,7 +29,11 @@ export function ThemeSwitcher() {
   function cycleTheme(nextId: string) {
     setTheme(nextId);
     document.documentElement.setAttribute("data-theme", nextId);
-    window.localStorage.setItem("applypulse_theme", nextId);
+    try {
+      window.localStorage.setItem("applypulse_theme", nextId);
+    } catch {
+      // Ignore storage errors in restricted browsing contexts
+    }
   }
 
   return (
@@ -37,6 +49,8 @@ export function ThemeSwitcher() {
           type="button"
           onClick={() => cycleTheme(t.id)}
           title={t.label}
+          aria-label={t.label}
+          aria-pressed={theme === t.id}
           className="border-0 rounded-circle p-0 cursor-pointer"
           style={{
             width: 14,

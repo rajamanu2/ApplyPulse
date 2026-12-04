@@ -8,10 +8,18 @@ function deriveKey(secret: string): Buffer {
 
 function getKey(): Buffer {
   const secret = (process.env.AUTH_SECRET || "").trim();
-  if (!secret && process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build") {
-    console.warn("[Crypto] AUTH_SECRET is not set in production; using fallback encryption key.");
+  if (!secret) {
+    if (
+      process.env.NODE_ENV === "production" &&
+      process.env.NEXT_PHASE !== "phase-production-build"
+    ) {
+      throw new Error(
+        "[Crypto] AUTH_SECRET environment variable must be set in production."
+      );
+    }
+    return deriveKey(DEV_FALLBACK_SECRET);
   }
-  return deriveKey(secret || DEV_FALLBACK_SECRET);
+  return deriveKey(secret);
 }
 
 function tryDecryptWithKey(parts: string[], key: Buffer): string | null {

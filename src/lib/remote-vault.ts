@@ -586,20 +586,218 @@ export function restoreRemoteSnapshotToLocalDb(
     );
   }
 
+  // 3. Restore subscription (only if local user has no active paid/higher subscription)
+  if (snapshot.subscription && typeof snapshot.subscription === "object") {
+    const sub = snapshot.subscription;
+    const localActiveSub = db
+      .prepare("SELECT id, status, plan_id FROM subscriptions WHERE user_id = ? AND status = 'active' LIMIT 1")
+      .get(userId) as { id: number; status: string; plan_id: string } | undefined;
+    if (!localActiveSub || (localActiveSub.plan_id === "free_trial" && String(sub.plan_id || "") !== "free_trial")) {
+      db.prepare(
+        `INSERT INTO subscriptions
+          (user_id, plan_id, status, price_inr, job_apply_limit, hr_outreach_limit,
+           started_at, expires_at, auto_renew, payment_method, last_transaction_ref, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET
+           plan_id = excluded.plan_id,
+           status = excluded.status,
+           price_inr = excluded.price_inr,
+           job_apply_limit = excluded.job_apply_limit,
+           hr_outreach_limit = excluded.hr_outreach_limit,
+           started_at = excluded.started_at,
+           expires_at = excluded.expires_at,
+           auto_renew = excluded.auto_renew,
+           payment_method = excluded.payment_method,
+           last_transaction_ref = excluded.last_transaction_ref,
+           updated_at = datetime('now')`
+      ).run(
+        userId,
+        String(sub.plan_id || "free_trial"),
+        String(sub.status || "active"),
+        Number(sub.price_inr || 0),
+        Number(sub.job_apply_limit || 25),
+        Number(sub.hr_outreach_limit || 5),
+        String(sub.started_at || new Date().toISOString()),
+        String(sub.expires_at || ""),
+        Number(sub.auto_renew ?? 1),
+        String(sub.payment_method || "free"),
+        String(sub.last_transaction_ref || "")
+      );
+    }
+  }
+
+  // 4. Restore payment_transactions
+  if (Array.isArray(snapshot.payments)) {
+    const insertPay = db.prepare(
+      `INSERT OR IGNORE INTO payment_transactions
+        (user_id, invoice_no, plan_id, plan_name, amount_inr, currency, payment_method, promo_code, transaction_ref, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const pay of snapshot.payments) {
+      const invoiceNo = String(pay.invoice_no || "").trim();
+      if (!invoiceNo) continue;
+      insertPay.run(
+        userId,
+        invoiceNo,
+        String(pay.plan_id || ""),
+        String(pay.plan_name || pay.plan_id || "Plan"),
+        Number(pay.amount_inr || 0),
+        String(pay.currency || "INR"),
+        String(pay.payment_method || "UPI"),
+        String(pay.promo_code || ""),
+        String(pay.transaction_ref || ""),
+        String(pay.status || "paid"),
+        String(pay.created_at || new Date().toISOString())
+      );
+    }
+  }
+
+  // 5. Restore interview_stage_progress monotonically
+  if (Array.isArray(snapshot.interviewProgress)) {
+    const upsertIv = db.prepare(
+      `INSERT INTO interview_stage_progress
+        (user_id, candidate_track, target_role, level, unlocked, completed, best_score, attempts, badge_earned, last_completed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id, level) DO UPDATE SET
+         candidate_track = excluded.candidate_track,
+         target_role = CASE WHEN excluded.target_role != '' THEN excluded.target_role ELSE interview_stage_progress.target_role END,
+         unlocked = MAX(interview_stage_progress.unlocked, excluded.unlocked),
+         completed = MAX(interview_stage_progress.completed, excluded.completed),
+         best_score = MAX(interview_stage_progress.best_score, excluded.best_score),
+         attempts = MAX(interview_stage_progress.attempts, excluded.attempts),
+         badge_earned = CASE WHEN excluded.badge_earned != '' THEN excluded.badge_earned ELSE interview_stage_progress.badge_earned END,
+         last_completed_at = CASE WHEN excluded.last_completed_at != '' THEN excluded.last_completed_at ELSE interview_stage_progress.last_completed_at END,
+         updated_at = datetime('now')`
+    );
+    for (const iv of snapshot.interviewProgress) {
+      upsertIv.run(
+        userId,
+        String(iv.candidate_track || "student_passout"),
+        String(iv.target_role || ""),
+        Number(iv.level || 1),
+        Number(iv.unlocked || 0),
+        Number(iv.completed || 0),
+        Number(iv.best_score || 0),
+        Number(iv.attempts || 0),
+        String(iv.badge_earned || ""),
+        String(iv.last_completed_at || "")
+      );
+    }
+  }
+
+  // 6. Restore applications (deduped by company + role_title)
+  if (Array.isArray(snapshot.recentApps)) {
+    const insertApp = db.prepare(
+      `INSERT INTO applications
+        (student_id, job_id, company, role_title, channel, match_score, status, verified_submission, opened_at,
+         external_confirmed_at, cover_letter, email_subject, hr_replied, reply_summary, interview_round,
+         interview_date, interview_mode, meeting_link, placed_ctc, applied_at)
+       VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const app of snapshot.recentApps) {
+      const company = String(app.company || "").trim();
+      const roleTitle = String(app.role_title || "").trim();
+      if (!company || !roleTitle) continue;
+      const existing = db
+        .prepare("SELECT id FROM applications WHERE student_id = ? AND lower(company) = lower(?) AND lower(role_title) = lower(?) LIMIT 1")
+        .get(userId, company, roleTitle);
+      if (existing) continue;
+      insertApp.run(
+        userId,
+        company,
+        roleTitle,
+        String(app.channel || "portal"),
+        Number(app.match_score || 75),
+        String(app.status || "applied"),
+        Number(app.verified_submission || 0),
+        String(app.opened_at || ""),
+        String(app.external_confirmed_at || ""),
+        String(app.cover_letter || ""),
+        String(app.email_subject || ""),
+        Number(app.hr_replied || 0),
+        String(app.reply_summary || ""),
+        String(app.interview_round || ""),
+        String(app.interview_date || ""),
+        String(app.interview_mode || ""),
+        String(app.meeting_link || ""),
+        String(app.placed_ctc || ""),
+        String(app.applied_at || new Date().toISOString())
+      );
+    }
+  }
+
+  // 7. Restore gmail_messages (deduped by message_id or from_email+subject+received_at)
+  if (Array.isArray(snapshot.recentInbox)) {
+    const insertMsg = db.prepare(
+      `INSERT OR IGNORE INTO gmail_messages
+        (student_id, message_id, from_name, from_email, subject, snippet, body_text, category,
+         company, role_title, meeting_link, detected_date, source_type, is_unread, received_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const msg of snapshot.recentInbox) {
+      const messageId = String(msg.message_id || msg.gmail_uid || "").trim();
+      const subject = String(msg.subject || "");
+      const fromEmail = String(msg.from_email || msg.sender_email || "");
+      const receivedAt = String(msg.received_at || "");
+      if (messageId) {
+        const existing = db
+          .prepare("SELECT id FROM gmail_messages WHERE student_id = ? AND message_id = ? LIMIT 1")
+          .get(userId, messageId);
+        if (existing) continue;
+      } else {
+        const existing = db
+          .prepare("SELECT id FROM gmail_messages WHERE student_id = ? AND subject = ? AND from_email = ? AND received_at = ? LIMIT 1")
+          .get(userId, subject, fromEmail, receivedAt);
+        if (existing) continue;
+      }
+      insertMsg.run(
+        userId,
+        messageId || `remote-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        String(msg.from_name || msg.sender_name || ""),
+        fromEmail,
+        subject,
+        String(msg.snippet || ""),
+        String(msg.body_text || ""),
+        String(msg.category || "hr_reply"),
+        String(msg.company || ""),
+        String(msg.role_title || ""),
+        String(msg.meeting_link || ""),
+        String(msg.detected_date || ""),
+        String(msg.source_type || "remote_vault"),
+        Number(msg.is_unread ?? 1),
+        receivedAt || new Date().toISOString()
+      );
+    }
+  }
+
   return userId;
 }
+
+const HYDRATED_TTL_MS = 15_000;
 
 export async function pullUserSnapshotFromRemote(email: string): Promise<boolean> {
   if (!isRemoteBackendConfigured()) return false;
   const clean = email.trim().toLowerCase();
   if (!clean) return false;
 
+  const now = Date.now();
   const hydratedMap = getHydratedMap();
-  if (hydratedMap[clean]) return false;
+  const lastHydratedAt = hydratedMap[clean] || 0;
+  if (lastHydratedAt > 0 && now - lastHydratedAt < HYDRATED_TTL_MS) return false;
+
+  // Prune stale entries so map stays bounded
+  const keys = Object.keys(hydratedMap);
+  if (keys.length > 500) {
+    for (const k of keys) {
+      if (now - hydratedMap[k] >= HYDRATED_TTL_MS) {
+        delete hydratedMap[k];
+      }
+    }
+  }
 
   try {
     const snapshot = await readSnapshotFromRemote(clean);
-    hydratedMap[clean] = snapshot?.ver || Date.now();
+    hydratedMap[clean] = Date.now();
     if (!snapshot) return false;
     const db = getDb();
     const restoredId = restoreRemoteSnapshotToLocalDb(db, snapshot);

@@ -7,11 +7,33 @@ ApplyPulse is **already a complete, production-ready full-stack web app** built 
 - **AES-256-GCM Encryption** (`AUTH_SECRET`) for student Gmail App Passwords & HTTP-only session cookies
 - **Pre-bundled 182 HR Contacts (`seed/`)** + Hourly Auto-Apply & Gmail IMAP Inbox Sync
 
-> **Important Hosting Rule:** Do **NOT** host on Vercel or Netlify serverless functions, because serverless wipes local files (`portal.db` & uploaded PDFs) on restart and blocks SMTP/IMAP sockets. Always use a **Persistent Volume + Docker** host (**Railway**, **Render**, or a **Linux VPS**).
+> **Important Hosting Rule:** Host **ApplyPulse (`applypulse.in`)** on **Hostinger** (Hostinger Node.js Web Hosting or Hostinger Ubuntu VPS) — **NOT** on Vercel or Netlify serverless functions, because serverless wipes local files (`portal.db` & uploaded PDFs) on restart and blocks SMTP/IMAP sockets.
 
 ---
 
-## Option A (Recommended & Easiest — 10 Minutes, ~$5–$10/mo): Railway.app
+## Option A (Primary Production Target — `applypulse.in`): Hostinger Node.js Web Hosting
+
+`applypulse.in` is configured on **Hostinger** (`u447634323`, Node.js 22 + Next.js 15).
+
+1. **Set Environment Variables in Hostinger hPanel → Websites → `applypulse.in` → Node.js / Environment Variables:**
+   - `NODE_ENV` = `production`
+   - `NEXT_PUBLIC_SITE_URL` = `https://applypulse.in`
+   - `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` = *(from Google Search Console)*
+   - `NEXT_PUBLIC_GA_MEASUREMENT_ID` = *(from Google Analytics 4, e.g. `G-XXXXXXXXXX`)*
+   - `NEXT_PUBLIC_GOOGLE_ADS_ID` = *(from Google Ads, e.g. `AW-XXXXXXXXXX`)*
+   - `NEXT_PUBLIC_GOOGLE_ADS_SIGNUP_LABEL` = *(Google Ads sign-up conversion label)*
+   - `NEXT_PUBLIC_GOOGLE_ADS_ATS_LABEL` = *(Google Ads ATS scan conversion label)*
+   - `DATA_DIR` = `./data` (or persistent path)
+   - `COOKIE_SECURE` = `true`
+   - `AUTH_SECRET` = *(64-character random hex secret)*
+   - `ADMIN_EMAIL` / `ADMIN_PASSWORD` = *(your admin credentials)*
+2. **Deploy from Local or GitHub:**
+   - Deploy `student-job-portal/` directly to Hostinger (`hosting_deploy` with `type: "nodejs"`, `appType: "next"`, `nodeVersion: 22`, `packageManager: "npm"`).
+   - Hostinger automatically runs `npm install`, `npm run build`, and starts the Next.js server behind HTTPS for `https://applypulse.in`.
+
+---
+
+## Option B (Alternative Persistent Volume Host): Railway.app
 
 Railway supports Docker + Persistent Volumes + outbound Gmail IMAP/SMTP SSL (ports `465` / `993`):
 

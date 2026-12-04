@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import {
   ShieldCheck,
   Users,
@@ -661,6 +661,14 @@ interface AdminDashboardProps {
   notify: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
+function toSafeExternalUrl(raw?: string | null): string | null {
+  const v = (raw || "").trim();
+  if (!v) return null;
+  if (/^https?:\/\//i.test(v)) return v;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(v)) return `https://${v}`;
+  return null;
+}
+
 export function AdminDashboard({
   scheduler,
   onLogout,
@@ -669,6 +677,11 @@ export function AdminDashboard({
   const [data, setData] = useState<AdminOverviewData | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [secondaryFetchError, setSecondaryFetchError] = useState<string | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [updatingAppIds, setUpdatingAppIds] = useState<Record<number, boolean>>({});
+  const swarmHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const oauthCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selectedCenter, setSelectedCenter] = useState<string>("all");
   const [navOpen, setNavOpen] = useState(false);
   const [runningCohort, setRunningCohort] = useState(false);
@@ -729,35 +742,58 @@ export function AdminDashboard({
 
   const loadOverview = useCallback(
     async (center = selectedCenter): Promise<AdminOverviewData | null> => {
+      setLoadingAnalytics(true);
       try {
         const qs = center !== "all" ? `?center=${encodeURIComponent(center)}` : "";
+        const analyticsCenterParam =
+          center !== "all" ? `&center=${encodeURIComponent(center)}` : "";
         const [overviewRes, subsRes, healthRes, analyticsRes] = await Promise.all([
           fetch(`/api/admin/overview${qs}`, { cache: "no-store" }),
-          fetch("/api/admin/subscriptions", { cache: "no-store" }).catch(() => null),
+          fetch(`/api/admin/subscriptions${qs}`, { cache: "no-store" }).catch(() => null),
           fetch("/api/health", { cache: "no-store" }).catch(() => null),
-          fetch(`/api/admin/analytics?days=${analyticsDays}`, { cache: "no-store" }).catch(() => null),
+          fetch(`/api/admin/analytics?days=${analyticsDays}${analyticsCenterParam}`, {
+            cache: "no-store",
+          }).catch(() => null),
         ]);
+
+        const failedFeeds: string[] = [];
+
         if (subsRes && subsRes.ok) {
           try {
             setSubSummaryApi((await subsRes.json()) as Record<string, unknown>);
           } catch {
-            // ignore
+            failedFeeds.push("subscriptions");
           }
+        } else {
+          failedFeeds.push("subscriptions");
         }
+
         if (analyticsRes && analyticsRes.ok) {
           try {
             setAnalyticsData((await analyticsRes.json()) as AdminAnalyticsData);
           } catch {
-            // ignore
+            failedFeeds.push("analytics");
           }
+        } else {
+          failedFeeds.push("analytics");
         }
+
         if (healthRes && healthRes.ok) {
           try {
             setHealthInfo((await healthRes.json()) as RealtimeHealthInfo);
           } catch {
-            // ignore
+            failedFeeds.push("health");
           }
+        } else {
+          failedFeeds.push("health");
         }
+
+        setSecondaryFetchError(
+          failedFeeds.length > 0
+            ? `Some live telemetry feeds failed to refresh (${failedFeeds.join(", ")}).`
+            : null
+        );
+
         if (overviewRes.ok) {
           const nextData = (await overviewRes.json()) as AdminOverviewData;
           setData(nextData);
@@ -774,19 +810,50 @@ export function AdminDashboard({
         return null;
       } finally {
         setLoadingOverview(false);
+        setLoadingAnalytics(false);
       }
     },
     [selectedCenter, analyticsDays]
   );
 
   useEffect(() => {
+    let active = true;
     fetch("/api/auth/google/status")
-      .then((r) => r.json())
-      .then((d) => {
-        if (d && d.ok) setGoogleOAuthStatus(d);
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
       })
-      .catch(() => {});
+      .then((d) => {
+        if (active && d && d.ok) setGoogleOAuthStatus(d);
+      })
+      .catch(() => {
+        if (active) {
+          setGoogleOAuthStatus((prev) => prev ?? { ok: false, configured: false });
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (swarmHideTimerRef.current) clearTimeout(swarmHideTimerRef.current);
+      if (oauthCopyTimerRef.current) clearTimeout(oauthCopyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!drillModal && selectedStudentId === null && !showPostJob) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (showPostJob) setShowPostJob(false);
+      else if (selectedStudentId !== null) setSelectedStudentId(null);
+      else if (drillModal) setDrillModal(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drillModal, selectedStudentId, showPostJob]);
 
   useEffect(() => {
     loadOverview(selectedCenter);
@@ -1060,7 +1127,8 @@ export function AdminDashboard({
       setSwarmSummary(toastMsg);
       notify(toastMsg, warnMsg ? "error" : appliedNow > 0 ? "success" : "info");
       const elapsed = Date.now() - startedAt;
-      setTimeout(() => {
+      if (swarmHideTimerRef.current) clearTimeout(swarmHideTimerRef.current);
+      swarmHideTimerRef.current = setTimeout(() => {
         setSwarmActive(false);
       }, Math.max(1200, 4200 - elapsed));
     } catch {
@@ -1153,6 +1221,7 @@ export function AdminDashboard({
   }
 
   async function handleUpdateAppStatus(appId: number, status: string) {
+    setUpdatingAppIds((prev) => ({ ...prev, [appId]: true }));
     try {
       const res = await fetch("/api/applications", {
         method: "PATCH",
@@ -1189,6 +1258,12 @@ export function AdminDashboard({
       notify(json.error || "Failed to update status", "error");
     } catch {
       notify("Failed to update status", "error");
+    } finally {
+      setUpdatingAppIds((prev) => {
+        const next = { ...prev };
+        delete next[appId];
+        return next;
+      });
     }
   }
 
@@ -1202,8 +1277,34 @@ export function AdminDashboard({
       ? Math.round((activeSubSummary.paidSubscribers / data.metrics.totalStudents) * 100)
       : 0;
 
+  const filteredStudents = useMemo(() => {
+    if (!data) return [];
+    return data.students.filter((s) => {
+      if (
+        personaFilter === "student_passout" &&
+        s.candidate_track === "working_professional"
+      )
+        return false;
+      if (
+        personaFilter === "working_professional" &&
+        s.candidate_track !== "working_professional"
+      )
+        return false;
+      if (atsFilter === "ready" && s.ats_score < 80) return false;
+      if (atsFilter === "good" && (s.ats_score < 60 || s.ats_score >= 80))
+        return false;
+      if (atsFilter === "coaching" && s.ats_score >= 60) return false;
+      if (!studentSearch.trim()) return true;
+      const q = studentSearch.toLowerCase();
+      const tierLabel = getAtsTierMeta(s.ats_score).label;
+      return `${s.full_name} ${s.email} ${s.center} ${s.college_branch} ${s.skills.join(" ")} ${s.ats_gaps.join(" ")} ${tierLabel}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [data, personaFilter, atsFilter, studentSearch]);
+
   return (
-    <div className="min-h-screen max-w-[100vw] overflow-x-hidden bg-[#f5f5f7] flex flex-col">
+    <div id="top" className="min-h-screen max-w-[100vw] overflow-x-hidden bg-[#f5f5f7] flex flex-col">
       {/* Apple Frosted White Bootstrap 5 Admin Navbar + Sakuga VFX Accents */}
       <nav
         className="navbar navbar-expand-lg navbar-light navbar-editorial sticky-top py-2 w-100 max-w-full"
@@ -1212,7 +1313,10 @@ export function AdminDashboard({
         <div className="container-fluid px-3 px-sm-4 px-xl-5 w-full">
           <a
             href="#top"
-            onClick={(e) => e.preventDefault()}
+            onClick={(e) => {
+              e.preventDefault();
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
             className="navbar-brand sakuga-brand d-inline-flex align-items-center gap-2 fw-bold text-nowrap text-dark"
           >
             <ApplyPulseEmblem
@@ -1289,12 +1393,17 @@ export function AdminDashboard({
               >
                 <Plus className="w-3.5 h-3.5" /> Post Campus Drive
               </button>
-              <label className="btn btn-sm btn-outline-dark sakuga-btn-outline rounded-pill d-inline-flex align-items-center gap-1.5 mb-0 text-nowrap fw-semibold">
+              <label
+                className={`btn btn-sm btn-outline-dark sakuga-btn-outline rounded-pill d-inline-flex align-items-center gap-1.5 mb-0 text-nowrap fw-semibold ${
+                  uploadingExcel ? "opacity-60 pointer-events-none" : ""
+                }`}
+              >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 {uploadingExcel ? "Importing..." : "Upload HR Excel"}
                 <input
                   type="file"
                   accept=".xlsx,.xls,.csv"
+                  disabled={uploadingExcel}
                   className="d-none"
                   onChange={handleExcelUpload}
                 />
@@ -1340,6 +1449,24 @@ export function AdminDashboard({
       </nav>
 
       <main className="flex-1 w-full min-w-0 max-w-full overflow-x-hidden px-4 sm:px-6 lg:px-8 py-7 space-y-6">
+        {secondaryFetchError && (
+          <div
+            role="alert"
+            className="rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-amber-900"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              {secondaryFetchError}
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadOverview(selectedCenter)}
+              className="px-3 py-1 rounded-full bg-amber-900 text-white text-[11px] font-bold cursor-pointer"
+            >
+              Retry Feeds
+            </button>
+          </div>
+        )}
         {!data && loadingOverview && (
           <div className="bento-card rounded-3xl p-10 flex flex-col items-center justify-center gap-3 text-center">
             <RefreshCw className="w-6 h-6 text-indigo-600 animate-spin" />
@@ -1757,12 +1884,16 @@ export function AdminDashboard({
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 bg-[#f5f5f7] p-1 rounded-full border border-black/5 self-start md:self-auto">
+                  {loadingAnalytics && (
+                    <RefreshCw className="w-3.5 h-3.5 text-sky-600 animate-spin ml-1.5" aria-label="Refreshing analytics" />
+                  )}
                   {([7, 30, 90] as const).map((d) => (
                     <button
                       key={d}
                       type="button"
+                      disabled={loadingAnalytics}
                       onClick={() => setAnalyticsDays(d)}
-                      className={`px-3 py-1 rounded-full text-xs font-bold transition ${
+                      className={`px-3 py-1 rounded-full text-xs font-bold transition disabled:opacity-60 cursor-pointer ${
                         analyticsDays === d
                           ? "bg-[#1d1d1f] text-white shadow-sm"
                           : "text-[#6e6e73] hover:text-[#1d1d1f]"
@@ -1996,7 +2127,7 @@ export function AdminDashboard({
                           )}
                           {actualValues.map((v, i) => (
                             <circle
-                              key={series[i]?.date || i}
+                              key={`${trendMetric}-${series[i]?.date ?? "pt"}-${i}`}
                               cx={getX(i)}
                               cy={getY(v)}
                               r="3"
@@ -2419,6 +2550,11 @@ export function AdminDashboard({
                           ))}
                         </tbody>
                       </table>
+                      {list.length > 50 && (
+                        <div className="px-3 py-2 border-t border-black/5 bg-[#f5f5f7]/70 text-[11px] font-semibold text-[#52525b]">
+                          Showing 50 of {list.length} subscribers
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
@@ -2559,29 +2695,49 @@ export function AdminDashboard({
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <div className="flex items-center gap-1.5 p-1.5 bg-white rounded-xl border border-black/10 font-mono text-[10px] text-[#1d1d1f] select-all max-w-[280px] sm:max-w-[340px] truncate">
-                    <span className="truncate flex-1">
-                      {googleOAuthStatus?.callbackUrlProd || "https://student-job-portal-kappa.vercel.app/api/auth/google/callback"}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const uri =
-                          googleOAuthStatus?.callbackUrlProd ||
-                          googleOAuthStatus?.callbackUrl ||
-                          "https://student-job-portal-kappa.vercel.app/api/auth/google/callback";
-                        if (typeof navigator !== "undefined" && navigator.clipboard) {
-                          navigator.clipboard.writeText(uri);
-                          setCopiedOAuthUri(true);
-                          setTimeout(() => setCopiedOAuthUri(false), 2000);
-                          notify("Copied Google OAuth Redirect URI to clipboard!", "success");
-                        }
-                      }}
-                      className="px-2 py-1 rounded bg-[#1d1d1f] hover:bg-[#323236] text-white font-sans text-[10px] font-bold cursor-pointer shrink-0"
-                    >
-                      {copiedOAuthUri ? "✓ Copied" : "Copy URI"}
-                    </button>
-                  </div>
+                  {(() => {
+                    const oauthUri =
+                      googleOAuthStatus?.callbackUrlProd ||
+                      googleOAuthStatus?.callbackUrl ||
+                      "https://student-job-portal-kappa.vercel.app/api/auth/google/callback";
+                    return (
+                      <div className="flex items-center gap-1.5 p-1.5 bg-white rounded-xl border border-black/10 font-mono text-[10px] text-[#1d1d1f] select-all max-w-[280px] sm:max-w-[340px] truncate">
+                        <span className="truncate flex-1">{oauthUri}</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              if (
+                                typeof navigator === "undefined" ||
+                                !navigator.clipboard ||
+                                typeof navigator.clipboard.writeText !== "function"
+                              ) {
+                                throw new Error("Clipboard unavailable");
+                              }
+                              await navigator.clipboard.writeText(oauthUri);
+                              setCopiedOAuthUri(true);
+                              if (oauthCopyTimerRef.current) {
+                                clearTimeout(oauthCopyTimerRef.current);
+                              }
+                              oauthCopyTimerRef.current = setTimeout(
+                                () => setCopiedOAuthUri(false),
+                                2000
+                              );
+                              notify("Copied Google OAuth Redirect URI to clipboard!", "success");
+                            } catch {
+                              notify(
+                                "Could not copy OAuth Redirect URI. Please copy it manually.",
+                                "error"
+                              );
+                            }
+                          }}
+                          className="px-2 py-1 rounded bg-[#1d1d1f] hover:bg-[#323236] text-white font-sans text-[10px] font-bold cursor-pointer shrink-0"
+                        >
+                          {copiedOAuthUri ? "✓ Copied" : "Copy URI"}
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -2901,16 +3057,20 @@ export function AdminDashboard({
                                 {r.interview_date} {r.interview_mode ? `· ${r.interview_mode}` : ""}
                               </div>
                             )}
-                            {r.meeting_link && (
-                              <a
-                                href={r.meeting_link}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline mt-0.5"
-                              >
-                                Video Link ↗
-                              </a>
-                            )}
+                            {(() => {
+                              const safeMeetingLink = toSafeExternalUrl(r.meeting_link);
+                              if (!safeMeetingLink) return null;
+                              return (
+                                <a
+                                  href={safeMeetingLink}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline mt-0.5"
+                                >
+                                  Video Link ↗
+                                </a>
+                              );
+                            })()}
                           </td>
                           <td className="p-4">
                             <span
@@ -2969,12 +3129,17 @@ export function AdminDashboard({
                     >
                       Sample CSV
                     </a>
-                    <label className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full btn-indigo text-xs font-semibold cursor-pointer mb-0">
+                    <label
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full btn-indigo text-xs font-semibold mb-0 ${
+                        uploadingStudents ? "opacity-60 pointer-events-none" : "cursor-pointer"
+                      }`}
+                    >
                       <Users className="w-3.5 h-3.5" />
                       {uploadingStudents ? "Onboarding..." : "Bulk Import Students (.xlsx/.csv)"}
                       <input
                         type="file"
                         accept=".xlsx,.xls,.csv"
+                        disabled={uploadingStudents}
                         className="hidden"
                         onChange={handleBulkStudentUpload}
                       />
@@ -3079,29 +3244,7 @@ export function AdminDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/5">
-                    {data.students
-                      .filter((s) => {
-                        if (
-                          personaFilter === "student_passout" &&
-                          s.candidate_track === "working_professional"
-                        )
-                          return false;
-                        if (
-                          personaFilter === "working_professional" &&
-                          s.candidate_track !== "working_professional"
-                        )
-                          return false;
-                        if (atsFilter === "ready" && s.ats_score < 80) return false;
-                        if (atsFilter === "good" && (s.ats_score < 60 || s.ats_score >= 80))
-                          return false;
-                        if (atsFilter === "coaching" && s.ats_score >= 60) return false;
-                        if (!studentSearch.trim()) return true;
-                        const q = studentSearch.toLowerCase();
-                        const tierLabel = getAtsTierMeta(s.ats_score).label;
-                        return `${s.full_name} ${s.email} ${s.center} ${s.college_branch} ${s.skills.join(" ")} ${s.ats_gaps.join(" ")} ${tierLabel}`
-                          .toLowerCase()
-                          .includes(q);
-                      })
+                    {filteredStudents
                       .slice(0, 100)
                       .map((s) => {
                         const tier = getAtsTierMeta(s.ats_score);
@@ -3163,9 +3306,9 @@ export function AdminDashboard({
                                   </span>
                                 ) : (
                                   <div className="flex flex-wrap gap-1">
-                                    {s.ats_gaps.map((gap) => (
+                                    {s.ats_gaps.map((gap, gapIdx) => (
                                       <span
-                                        key={gap}
+                                        key={`${s.id}-gap-${gap}-${gapIdx}`}
                                         className="px-2 py-0.5 rounded-full bg-[#f5f5f7] border border-black/10 text-[#52525b] text-[10px] font-semibold"
                                       >
                                         + {gap}
@@ -3200,9 +3343,9 @@ export function AdminDashboard({
                             </td>
                             <td className="p-4">
                               <div className="flex flex-wrap gap-1 max-w-xs">
-                                {s.skills.slice(0, 4).map((sk) => (
+                                {s.skills.slice(0, 4).map((sk, skIdx) => (
                                   <span
-                                    key={sk}
+                                    key={`${s.id}-sk-${sk}-${skIdx}`}
                                     className="px-2.5 py-0.5 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-[10px] font-semibold"
                                   >
                                     {sk}
@@ -3221,37 +3364,12 @@ export function AdminDashboard({
                   </tbody>
                 </table>
               </div>
-              {(() => {
-                const matchedCount = data.students.filter((s) => {
-                  if (
-                    personaFilter === "student_passout" &&
-                    s.candidate_track === "working_professional"
-                  )
-                    return false;
-                  if (
-                    personaFilter === "working_professional" &&
-                    s.candidate_track !== "working_professional"
-                  )
-                    return false;
-                  if (atsFilter === "ready" && s.ats_score < 80) return false;
-                  if (atsFilter === "good" && (s.ats_score < 60 || s.ats_score >= 80))
-                    return false;
-                  if (atsFilter === "coaching" && s.ats_score >= 60) return false;
-                  if (!studentSearch.trim()) return true;
-                  const q = studentSearch.toLowerCase();
-                  const tierLabel = getAtsTierMeta(s.ats_score).label;
-                  return `${s.full_name} ${s.email} ${s.center} ${s.college_branch} ${s.skills.join(" ")} ${s.ats_gaps.join(" ")} ${tierLabel}`
-                    .toLowerCase()
-                    .includes(q);
-                }).length;
-                if (matchedCount <= 100) return null;
-                return (
-                  <div className="px-5 py-3 border-t border-black/5 bg-[#f5f5f7]/60 text-[11px] font-semibold text-[#52525b] flex items-center justify-between">
-                    <span>Showing first 100 of {matchedCount} matching students</span>
-                    <span>Use search or center/ATS filters to narrow results</span>
-                  </div>
-                );
-              })()}
+              {filteredStudents.length > 100 && (
+                <div className="px-5 py-3 border-t border-black/5 bg-[#f5f5f7]/60 text-[11px] font-semibold text-[#52525b] flex items-center justify-between">
+                  <span>Showing first 100 of {filteredStudents.length} matching students</span>
+                  <span>Use search or center/ATS filters to narrow results</span>
+                </div>
+              )}
             </div>
 
             {/* Recent Applications */}
@@ -3309,8 +3427,9 @@ export function AdminDashboard({
                         <td className="p-4">
                           <select
                             value={a.status}
+                            disabled={Boolean(updatingAppIds[a.id])}
                             onChange={(e) => handleUpdateAppStatus(a.id, e.target.value)}
-                            className="max-w-full min-w-0 rounded-xl editorial-input px-2.5 py-1 text-xs"
+                            className="max-w-full min-w-0 rounded-xl editorial-input px-2.5 py-1 text-xs disabled:opacity-60"
                           >
                             <option value="queued">Queued</option>
                             <option value="external_opened">External Opened (Pending)</option>
@@ -3339,8 +3458,17 @@ export function AdminDashboard({
 
       {/* MODAL: Interactive KPI / Category Drill-Down */}
       {drillModal && data && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bento-card rounded-[28px] max-w-3xl w-full p-6 space-y-4 max-h-[85vh] flex flex-col">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={drillModal.title}
+          onClick={() => setDrillModal(null)}
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bento-card rounded-[28px] max-w-3xl w-full p-6 space-y-4 max-h-[85vh] flex flex-col"
+          >
             <div className="flex items-start justify-between border-b border-black/5 pb-3">
               <div>
                 <h3 className="text-lg font-extrabold text-[#1d1d1f]">{drillModal.title}</h3>
@@ -3394,9 +3522,9 @@ export function AdminDashboard({
                               >
                                 {s.ats_score}% · {tier.label}
                               </span>
-                              {s.ats_gaps.slice(0, 3).map((g) => (
+                              {s.ats_gaps.slice(0, 3).map((g, gIdx) => (
                                 <span
-                                  key={g}
+                                  key={`${s.id}-drill-gap-${g}-${gIdx}`}
                                   className="px-1.5 py-0.5 rounded-full bg-[#f5f5f7] border border-black/10 text-[10px] font-semibold text-[#52525b]"
                                 >
                                   + {g}
@@ -3459,8 +3587,9 @@ export function AdminDashboard({
                         <td className="p-3">
                           <select
                             value={a.status}
+                            disabled={Boolean(updatingAppIds[a.id])}
                             onChange={(e) => handleUpdateAppStatus(a.id, e.target.value)}
-                            className="max-w-full min-w-0 rounded-xl editorial-input px-2.5 py-1 text-xs"
+                            className="max-w-full min-w-0 rounded-xl editorial-input px-2.5 py-1 text-xs disabled:opacity-60"
                           >
                             <option value="queued">Queued</option>
                             <option value="external_opened">External Opened (Pending)</option>
@@ -3492,8 +3621,17 @@ export function AdminDashboard({
         const stApps = data.recentApplications.filter((a) => a.student_id === st.id);
         const stTier = getAtsTierMeta(st.ats_score);
         return (
-          <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bento-card rounded-[28px] max-w-2xl w-full p-6 space-y-4 max-h-[85vh] flex flex-col">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Student profile: ${st.full_name}`}
+            onClick={() => setSelectedStudentId(null)}
+            className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bento-card rounded-[28px] max-w-2xl w-full p-6 space-y-4 max-h-[85vh] flex flex-col"
+            >
               <div className="flex items-start justify-between border-b border-black/5 pb-3.5 gap-3">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -3562,23 +3700,29 @@ export function AdminDashboard({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {st.linkedin_url ? (
-                      <a
-                        href={st.linkedin_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#0a66c2] text-white text-decoration-none"
-                      >
-                        <Linkedin className="w-3 h-3" />
-                        {st.linkedin_profile?.handle
-                          ? `/in/${st.linkedin_profile.handle}`
-                          : "Open LinkedIn"}
-                      </a>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#f5f5f7] text-[#6e6e73]">
-                        <Linkedin className="w-3 h-3" /> LinkedIn Not Linked
-                      </span>
-                    )}
+                    {(() => {
+                      const safeLinkedin = toSafeExternalUrl(st.linkedin_url);
+                      if (safeLinkedin) {
+                        return (
+                          <a
+                            href={safeLinkedin}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#0a66c2] text-white text-decoration-none"
+                          >
+                            <Linkedin className="w-3 h-3" />
+                            {st.linkedin_profile?.handle
+                              ? `/in/${st.linkedin_profile.handle}`
+                              : "Open LinkedIn"}
+                          </a>
+                        );
+                      }
+                      return (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#f5f5f7] text-[#6e6e73]">
+                          <Linkedin className="w-3 h-3" /> LinkedIn Not Linked
+                        </span>
+                      );
+                    })()}
                     <span
                       className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
                         st.naukri_connected
@@ -3661,9 +3805,9 @@ export function AdminDashboard({
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1.5">
-                  {st.skills.map((sk) => (
+                  {st.skills.map((sk, skIdx) => (
                     <span
-                      key={sk}
+                      key={`${st.id}-modal-sk-${sk}-${skIdx}`}
                       className="px-2.5 py-1 rounded-full bg-[#f5f5f7] text-[#1d1d1f] text-xs font-semibold"
                     >
                       {sk}
@@ -3711,9 +3855,9 @@ export function AdminDashboard({
                         Recommended Coaching Actions ({st.ats_gaps.length}):
                       </div>
                       <div className="flex flex-wrap gap-1.5">
-                        {st.ats_gaps.map((gap) => (
+                        {st.ats_gaps.map((gap, gapIdx) => (
                           <span
-                            key={gap}
+                            key={`${st.id}-modal-gap-${gap}-${gapIdx}`}
                             className="px-2.5 py-0.5 rounded-full bg-white border border-amber-200/90 text-amber-900 text-[11px] font-bold"
                           >
                             + {gap}
@@ -3738,7 +3882,7 @@ export function AdminDashboard({
                       <div className="flex flex-wrap gap-1.5 pt-0.5">
                         {st.linkedin_profile.experience.slice(0, 3).map((ex, i) => (
                           <span
-                            key={i}
+                            key={`${st.id}-exp-${ex.company}-${ex.title}-${i}`}
                             className="px-2.5 py-0.5 rounded-full bg-white text-[11px] font-semibold text-[#1d1d1f] border border-black/5"
                           >
                             {ex.title} @ {ex.company} ({ex.duration})
@@ -3750,7 +3894,7 @@ export function AdminDashboard({
                       <div className="flex flex-wrap gap-1.5">
                         {st.linkedin_profile.certifications.slice(0, 4).map((ct, i) => (
                           <span
-                            key={i}
+                            key={`${st.id}-cert-${ct.name}-${i}`}
                             className="px-2.5 py-0.5 rounded-full bg-amber-100/80 text-[10px] font-bold text-amber-900"
                           >
                             ★ {ct.name}
@@ -3802,9 +3946,16 @@ export function AdminDashboard({
 
       {/* MODAL: Post Campus Drive Job */}
       {showPostJob && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Post Campus Drive Opening"
+          onClick={() => setShowPostJob(false)}
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <form
             onSubmit={handlePostCampusJob}
+            onClick={(e) => e.stopPropagation()}
             className="bento-card rounded-[28px] max-w-lg w-full p-6 space-y-4"
           >
             <div className="flex items-start justify-between">

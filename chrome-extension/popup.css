@@ -149,6 +149,36 @@ body {
   cursor: wait;
 }
 
+.btn-linkedin {
+  width: 100%;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: #0a66c2;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 9px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.btn-linkedin:hover:not(:disabled) {
+  background: #004182;
+}
+
+.btn-linkedin:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.btn-linkedin[hidden] {
+  display: none;
+}
+
 .btn-icon {
   font-size: 14px;
   line-height: 1;
