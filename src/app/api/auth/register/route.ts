@@ -322,6 +322,7 @@ export async function POST(request: Request) {
       },
     });
   } catch (err) {
+    console.error("[Auth Register] Unhandled error:", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Registration failed" },
       { status: 500 }

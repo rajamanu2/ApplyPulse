@@ -38,12 +38,21 @@ declare global {
 }
 
 function applyRealtimePragmas(db: DatabaseSync) {
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA synchronous = NORMAL;");
-  db.exec("PRAGMA busy_timeout = 8000;");
-  db.exec("PRAGMA temp_store = MEMORY;");
-  db.exec("PRAGMA cache_size = -64000;");
-  db.exec("PRAGMA foreign_keys = ON;");
+  const pragmas = [
+    "PRAGMA journal_mode = WAL;",
+    "PRAGMA synchronous = NORMAL;",
+    "PRAGMA busy_timeout = 8000;",
+    "PRAGMA temp_store = MEMORY;",
+    "PRAGMA cache_size = -16000;",
+    "PRAGMA foreign_keys = ON;",
+  ];
+  for (const sql of pragmas) {
+    try {
+      db.exec(sql);
+    } catch (err) {
+      console.warn(`[DB] Non-fatal PRAGMA failure (${sql}):`, err instanceof Error ? err.message : err);
+    }
+  }
 }
 
 export function getDb(): DatabaseSync {

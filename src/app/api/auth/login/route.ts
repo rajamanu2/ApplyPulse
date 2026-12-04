@@ -12,26 +12,27 @@ import {
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
-  const ip = getClientIp(request);
-  const limit = checkRateLimit(`login:${ip}`, 20, 60_000);
-  if (!limit.allowed) {
-    return NextResponse.json(
-      { error: `Too many login attempts. Try again in ${limit.retryAfterSec}s.` },
-      { status: 429 }
-    );
-  }
-  let rawBody: unknown;
   try {
-    rawBody = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
-  }
+    const ip = getClientIp(request);
+    const limit = checkRateLimit(`login:${ip}`, 20, 60_000);
+    if (!limit.allowed) {
+      return NextResponse.json(
+        { error: `Too many login attempts. Try again in ${limit.retryAfterSec}s.` },
+        { status: 429 }
+      );
+    }
 
-  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
-    return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 });
-  }
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+    }
 
-  try {
+    if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 });
+    }
+
     const body = rawBody as { email?: unknown; password?: unknown };
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
@@ -98,6 +99,7 @@ export async function POST(request: Request) {
       },
     });
   } catch (err) {
+    console.error("[Auth Login] Unhandled error:", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Login failed" },
       { status: 500 }

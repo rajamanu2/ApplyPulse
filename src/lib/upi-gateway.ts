@@ -791,6 +791,7 @@ export async function pollMerchantBankAlertsViaImap(): Promise<{
     auth: { user: imapUser, pass: imapPass },
     logger: false,
   });
+  client.on("error", () => {});
 
   let checkedCount = 0;
   let matchedCount = 0;

@@ -338,22 +338,26 @@ export function ensureBackgroundScheduler() {
 
     // Tier 1 — Every 5 minutes: Realtime Inbox Loop (Ultimate & Pro verified inboxes)
     const tier1Timer = setInterval(() => {
-      void runScheduledGmailSync(true);
+      runScheduledGmailSync(true).catch((err) =>
+        console.error("[Scheduler:Tier1] Unhandled error:", err)
+      );
     }, REALTIME_INBOX_INTERVAL_MS);
     tier1Timer.unref?.();
 
     // Tier 2 — Every 15 minutes: Live Job Feed Sync across live APIs
     const tier2Timer = setInterval(() => {
-      void runScheduledJobSync();
+      runScheduledJobSync().catch((err) =>
+        console.error("[Scheduler:Tier2] Unhandled error:", err)
+      );
     }, JOB_FEED_INTERVAL_MS);
     tier2Timer.unref?.();
 
     // Tier 3 — Every 60 minutes: Full Verified Inbox Pool + Global Hackathons Sync
     const tier3Timer = setInterval(() => {
-      void Promise.allSettled([
+      Promise.allSettled([
         runScheduledGmailSync(false),
         runScheduledHackathonSync(),
-      ]);
+      ]).catch((err) => console.error("[Scheduler:Tier3] Unhandled error:", err));
     }, FULL_SYNC_INTERVAL_MS);
     tier3Timer.unref?.();
   }

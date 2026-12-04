@@ -31,6 +31,7 @@ export async function GET() {
       scheduler,
     });
   } catch (err) {
+    console.error("[Auth Me] Unhandled error:", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to load session" },
       { status: 500 }
