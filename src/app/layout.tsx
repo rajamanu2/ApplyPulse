@@ -41,9 +41,9 @@ export const metadata: Metadata = {
     "AI career copilot",
     "ApplyPulse",
   ],
-  authors: [{ name: "ApplyPulse" }],
-  creator: "ApplyPulse",
-  publisher: "ApplyPulse",
+  authors: [{ name: "MAPA Softec", url: "https://mapasoftec.com" }],
+  creator: "MAPA Softec",
+  publisher: "MAPA Softec (mapasoftec.com)",
   alternates: {
     canonical: "/",
   },

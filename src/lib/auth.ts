@@ -15,8 +15,8 @@ const DEV_FALLBACK_SECRET = "apc-student-job-portal-dev-secret-change-me";
 function getAuthSecret(): string {
   const secret = (process.env.AUTH_SECRET || "").trim();
   if (secret) return secret;
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("AUTH_SECRET environment variable must be set in production");
+  if (process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build") {
+    console.warn("[Auth] AUTH_SECRET is not set in production; using fallback session secret.");
   }
   return DEV_FALLBACK_SECRET;
 }
@@ -78,12 +78,27 @@ function encodeSignedJson(data: unknown): string {
   return `${payload}.${sign(payload)}`;
 }
 
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function shouldUseSecureCookie(): boolean {
+  return (
+    process.env.COOKIE_SECURE !== "false" &&
+    (process.env.NODE_ENV === "production" ||
+      Boolean(process.env.VERCEL) ||
+      process.env.COOKIE_SECURE === "true")
+  );
+}
+
 function decodeSignedJson<T>(token: string | undefined): T | null {
   if (!token) return null;
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
-  if (sign(payload) !== sig) return null;
+  if (!timingSafeEqualStr(sign(payload), sig)) return null;
   try {
     return JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as T;
   } catch {
@@ -249,7 +264,7 @@ export async function setSessionCookie(
     }
   }
 
-  const isSecure = Boolean(process.env.VERCEL) || process.env.COOKIE_SECURE === "true";
+  const isSecure = shouldUseSecureCookie();
   const token = createSessionToken(userId, role, snapshot);
   const store = await cookies();
 

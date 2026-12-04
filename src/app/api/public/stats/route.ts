@@ -5,6 +5,8 @@ import {
   syncGlobalHackathonsFromApis,
 } from "@/lib/hackathons-engine";
 
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   try {
     ensureHackathonsTables();

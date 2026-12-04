@@ -38,13 +38,19 @@ function createResetToken(email: string, code: string): string {
   return `${rawB64}.${signToken(rawB64)}`;
 }
 
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
 function verifyResetToken(token: string): { email: string; codeHash: string; exp: number } | null {
   if (!token) return null;
   const dot = token.indexOf(".");
   if (dot <= 0) return null;
   const raw = token.slice(0, dot);
   const sig = token.slice(dot + 1);
-  if (signToken(raw) !== sig) return null;
+  if (!timingSafeEqualStr(signToken(raw), sig)) return null;
   try {
     const data = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as {
       email?: string;
@@ -93,12 +99,17 @@ export async function POST(request: Request) {
     );
   }
 
-  // Action 1: Request 6-digit OTP code (requires configured SMTP)
+  // Action 1: Request 6-digit OTP code (Hostinger Mail API or configured SMTP)
   if (action === "request") {
+    const mailApiToken = process.env.HOSTINGER_MAIL_API_TOKEN;
+    const mailBoxId = process.env.HOSTINGER_MAIL_BOX_ID;
     const smtpUser = process.env.SMTP_USER;
     const smtpPass = process.env.SMTP_PASS;
 
-    if (!smtpUser || !smtpPass) {
+    const hasHostingerMail = Boolean(mailApiToken && mailBoxId);
+    const hasSmtp = Boolean(smtpUser && smtpPass);
+
+    if (!hasHostingerMail && !hasSmtp) {
       return NextResponse.json(
         {
           error:
@@ -125,25 +136,9 @@ export async function POST(request: Request) {
     const code = Math.floor(100000 + Math.random() * 900000).toString();
     const resetToken = createResetToken(rawEmail, code);
 
-    try {
-      const transporter = nodemailer.createTransport({
-        host: process.env.SMTP_HOST || "smtp.gmail.com",
-        port: Number(process.env.SMTP_PORT || 587),
-        secure: Number(process.env.SMTP_PORT || 587) === 465,
-        auth: {
-          user: smtpUser,
-          pass: smtpPass,
-        },
-        connectionTimeout: 8000,
-        greetingTimeout: 5000,
-      });
-
-      await transporter.sendMail({
-        from: `"ApplyPulse Security" <${smtpUser}>`,
-        to: rawEmail,
-        subject: `Your ApplyPulse Password Reset Code: ${code}`,
-        text: `Hello ${accountName},\n\nYour 6-digit password reset verification code is: ${code}\n\nThis code will expire in 15 minutes.\n\nBest regards,\nApplyPulse Placement Team`,
-        html: `<div style="font-family:sans-serif;padding:20px;max-width:500px;margin:auto;border:1px solid #e5e7eb;border-radius:12px;">
+    const subject = `Your ApplyPulse Password Reset Code: ${code}`;
+    const textBody = `Hello ${accountName},\n\nYour 6-digit password reset verification code is: ${code}\n\nThis code will expire in 15 minutes.\n\nBest regards,\nApplyPulse Placement Team`;
+    const htmlBody = `<div style="font-family:sans-serif;padding:20px;max-width:500px;margin:auto;border:1px solid #e5e7eb;border-radius:12px;">
           <h2 style="color:#111827;margin-bottom:12px;">Password Reset Request</h2>
           <p style="color:#4b5563;font-size:14px;">Hello ${accountName},</p>
           <p style="color:#4b5563;font-size:14px;">Use the following 6-digit verification code to reset your ApplyPulse account password:</p>
@@ -151,8 +146,54 @@ export async function POST(request: Request) {
             ${code}
           </div>
           <p style="color:#6b7280;font-size:12px;">This code will expire in 15 minutes. If you did not request this reset, you can safely ignore this email.</p>
-        </div>`,
-      });
+        </div>`;
+
+    try {
+      if (hasHostingerMail) {
+        const res = await fetch(
+          `https://api.mail.hostinger.com/api/v1/mailboxes/${encodeURIComponent(mailBoxId!)}/send`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${mailApiToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              to: [rawEmail],
+              displayName: "ApplyPulse Security",
+              subject,
+              text: textBody,
+              html: htmlBody,
+            }),
+            signal: AbortSignal.timeout(10000),
+          }
+        );
+
+        if (!res.ok) {
+          const errText = await res.text().catch(() => "");
+          throw new Error(`Hostinger Mail API ${res.status}: ${errText}`);
+        }
+      } else {
+        const transporter = nodemailer.createTransport({
+          host: process.env.SMTP_HOST || "smtp.gmail.com",
+          port: Number(process.env.SMTP_PORT || 587),
+          secure: Number(process.env.SMTP_PORT || 587) === 465,
+          auth: {
+            user: smtpUser,
+            pass: smtpPass,
+          },
+          connectionTimeout: 8000,
+          greetingTimeout: 5000,
+        });
+
+        await transporter.sendMail({
+          from: `"ApplyPulse Security" <${smtpUser}>`,
+          to: rawEmail,
+          subject,
+          text: textBody,
+          html: htmlBody,
+        });
+      }
 
       return NextResponse.json({
         ok: true,
@@ -161,7 +202,7 @@ export async function POST(request: Request) {
         email: rawEmail,
       });
     } catch (mailErr) {
-      console.error("Failed sending reset email via global SMTP:", mailErr);
+      console.error("Failed sending reset email:", mailErr);
       return NextResponse.json(
         { error: "Unable to send password reset email right now. Please try again later." },
         { status: 503 }
@@ -206,7 +247,7 @@ export async function POST(request: Request) {
       .update(code.trim())
       .digest("hex");
 
-    if (tokenData.codeHash !== inputHash) {
+    if (!timingSafeEqualStr(tokenData.codeHash, inputHash)) {
       return NextResponse.json(
         { error: "Invalid 6-digit verification code. Please check and try again." },
         { status: 400 }

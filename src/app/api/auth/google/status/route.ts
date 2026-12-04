@@ -12,7 +12,12 @@ export async function GET(request: Request) {
   } catch {
     // ignore invalid request url
   }
-  const appOrigin = (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || requestOrigin).replace(/\/+$/, "");
+  const appOrigin = (
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.APP_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    requestOrigin
+  ).replace(/\/+$/, "");
 
   return NextResponse.json({
     ok: true,

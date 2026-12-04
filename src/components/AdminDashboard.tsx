@@ -33,6 +33,7 @@ import {
   Menu,
 } from "lucide-react";
 import type { SchedulerStatus, UserInfo } from "./StudentPortal";
+import { MapaBrandFooter } from "./MapaBrandFooter";
 import { AgentSwarmOverlay } from "./AgentSwarmOverlay";
 import { ApplyPulseEmblem, SakugaActionButton } from "./SakugaNavEffects";
 
@@ -3332,6 +3333,9 @@ export function AdminDashboard({
           </>
         )}
       </main>
+      <footer className="mt-8">
+        <MapaBrandFooter />
+      </footer>
 
       {/* MODAL: Interactive KPI / Category Drill-Down */}
       {drillModal && data && (

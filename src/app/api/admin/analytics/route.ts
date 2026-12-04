@@ -17,7 +17,10 @@ function buildDateRange(days: number): string[] {
 
 export async function GET(request: Request) {
   const user = await getCurrentUser();
-  if (!user || user.role !== "admin") {
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (user.role !== "admin") {
     return NextResponse.json({ error: "Admin access required" }, { status: 403 });
   }
 

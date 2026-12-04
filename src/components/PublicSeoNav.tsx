@@ -19,6 +19,7 @@ import {
   SakugaActionButton,
   SakugaSparkIcon,
 } from "./SakugaNavEffects";
+import { MapaBrandFooter } from "./MapaBrandFooter";
 
 export function PublicSeoHeader() {
   const [navOpen, setNavOpen] = useState(false);
@@ -163,6 +164,24 @@ export function PublicSeoFooter() {
             AI Career OS for auto applying across 125+ Indian &amp; global job portals,
             ATS resume optimization, verified HR outreach, and live AI mock interviews.
           </p>
+          <p className="text-[#52525b] leading-relaxed pt-1">
+            A platform from{" "}
+            <a
+              href="https://mapasoftec.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-[#1d1d1f] hover:text-indigo-700 underline decoration-black/20 underline-offset-2"
+            >
+              mapasoftec.com
+            </a>{" "}
+            · Contact:{" "}
+            <a
+              href="mailto:people.info@mapasoftec.com"
+              className="font-semibold text-indigo-700 hover:text-indigo-800 no-underline"
+            >
+              people.info@mapasoftec.com
+            </a>
+          </p>
         </div>
 
         <div>
@@ -213,9 +232,7 @@ export function PublicSeoFooter() {
           </ul>
         </div>
       </div>
-      <div className="border-t border-black/5 py-4 text-center text-xs text-[#6e6e73]">
-        © {new Date().getFullYear()} ApplyPulse Career OS. All rights reserved.
-      </div>
+      <MapaBrandFooter />
     </footer>
   );
 }

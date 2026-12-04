@@ -66,6 +66,7 @@ import {
   getPlatformLabel,
   type JobPlatformCategory,
 } from "@/lib/job-platforms";
+import { MapaBrandFooter } from "./MapaBrandFooter";
 
 export interface UserInfo {
   id: number;
@@ -1793,16 +1794,42 @@ export function StudentPortal({
           formStateDirtyRef.current = false;
           personaDirtyRef.current = false;
         }
-        await onRefreshSession();
-        await loadData(syncForms);
+        try {
+          await onRefreshSession();
+          await loadData(syncForms);
+        } catch {
+          // Profile already saved; avoid surfacing a false save error on refresh failure
+        }
         void backupVaultToBrowser();
         return true;
       }
-      const errData = await res.json().catch(() => ({}));
-      notify(errData.error || "Failed to save settings", "error");
+      const rawText = await res.text().catch(() => "");
+      let parsedError = "";
+      if (rawText) {
+        try {
+          const errData = JSON.parse(rawText) as { error?: string; message?: string };
+          parsedError = errData.error || errData.message || "";
+        } catch {
+          const trimmed = rawText.trim();
+          if (trimmed && !trimmed.startsWith("<")) {
+            parsedError = trimmed.slice(0, 180);
+          }
+        }
+      }
+      notify(
+        parsedError ||
+          `Failed to save settings (HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""})`,
+        "error"
+      );
       return false;
-    } catch {
-      notify("Network error while saving settings", "error");
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? err.message : "";
+      notify(
+        detail && detail !== "Failed to fetch"
+          ? `Network error while saving settings: ${detail}`
+          : "Network error while saving settings",
+        "error"
+      );
       return false;
     } finally {
       setSavingProfile(false);
@@ -2040,15 +2067,20 @@ export function StudentPortal({
   async function handleTestSmtp() {
     setTestingSmtp(true);
     try {
-      await saveProfilePatch(
+      const normalizedPort =
+        Number.isFinite(Number(formState.smtp_port)) && Number(formState.smtp_port) > 0
+          ? Math.trunc(Number(formState.smtp_port))
+          : 587;
+      const savedOk = await saveProfilePatch(
         {
-          smtp_host: formState.smtp_host,
-          smtp_port: Number(formState.smtp_port),
-          smtp_user: formState.smtp_user,
-          smtp_pass: formState.smtp_pass,
+          smtp_host: (formState.smtp_host || "").trim() || "smtp.gmail.com",
+          smtp_port: normalizedPort,
+          smtp_user: (formState.smtp_user || "").trim(),
+          smtp_pass: (formState.smtp_pass || "").trim(),
         },
         true
       );
+      if (!savedOk) return;
       const res = await fetch("/api/student/smtp-test", { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
@@ -9534,13 +9566,24 @@ export function StudentPortal({
               onSubmit={(e) => {
                 e.preventDefault();
                 const mergedSkills = Array.from(
-                  new Set([...formState.skills, ...parseCommaList(newSkill)])
+                  new Set([
+                    ...(Array.isArray(formState.skills) ? formState.skills : []),
+                    ...parseCommaList(newSkill),
+                  ])
                 );
                 const mergedRoles = Array.from(
-                  new Set([...formState.target_roles, ...parseCommaList(newRole)])
+                  new Set([
+                    ...(Array.isArray(formState.target_roles) ? formState.target_roles : []),
+                    ...parseCommaList(newRole),
+                  ])
                 );
                 const mergedLocations = Array.from(
-                  new Set([...formState.preferred_locations, ...parseCommaList(newLocation)])
+                  new Set([
+                    ...(Array.isArray(formState.preferred_locations)
+                      ? formState.preferred_locations
+                      : []),
+                    ...parseCommaList(newLocation),
+                  ])
                 );
                 if (newSkill.trim()) setNewSkill("");
                 if (newRole.trim()) setNewRole("");
@@ -9551,7 +9594,7 @@ export function StudentPortal({
                   target_roles: mergedRoles,
                   preferred_locations: mergedLocations,
                 }));
-                const trimmedYears = personaForm.years_of_experience.trim();
+                const trimmedYears = (personaForm.years_of_experience || "").trim();
                 const nextExpLevel =
                   personaForm.candidate_track === "student_passout" && !trimmedYears
                     ? "Graduating Student / Fresher"
@@ -9560,26 +9603,41 @@ export function StudentPortal({
                         ? `${trimmedYears} (${personaForm.current_designation.trim()})`
                         : trimmedYears
                       : formState.experience_level || profile.experience_level;
-                const enteredNewSmtpPass = Boolean(formState.smtp_pass && formState.smtp_pass.trim());
+                const trimmedSmtpPass = (formState.smtp_pass || "").trim();
+                const trimmedSmtpUser = (formState.smtp_user || "").trim();
+                const trimmedSmtpHost = (formState.smtp_host || "").trim() || "smtp.gmail.com";
+                const normalizedSmtpPort =
+                  Number.isFinite(Number(formState.smtp_port)) && Number(formState.smtp_port) > 0
+                    ? Math.trunc(Number(formState.smtp_port))
+                    : 587;
+                const trimmedLinkedinUrl = (formState.linkedin_url || "").trim();
+                const trimmedNaukriUrl = (formState.naukri_url || "").trim();
+                const enteredNewSmtpPass = Boolean(trimmedSmtpPass);
                 saveProfilePatch(
                   {
                     ...formState,
                     skills: mergedSkills,
                     target_roles: mergedRoles,
                     preferred_locations: mergedLocations,
-                    center: formState.center.trim(),
-                    headline: formState.headline.trim(),
-                    phone: formState.phone.trim(),
-                    graduation_year: personaForm.graduation_year,
+                    center: (formState.center || "").trim(),
+                    headline: (formState.headline || "").trim(),
+                    phone: (formState.phone || "").trim(),
+                    linkedin_url: trimmedLinkedinUrl,
+                    naukri_url: trimmedNaukriUrl,
+                    smtp_host: trimmedSmtpHost,
+                    smtp_port: normalizedSmtpPort,
+                    smtp_user: trimmedSmtpUser,
+                    smtp_pass: trimmedSmtpPass,
+                    graduation_year: (personaForm.graduation_year || "").trim(),
                     years_of_experience: trimmedYears,
                     experience_level: nextExpLevel,
-                    linkedin_connected: Boolean(formState.linkedin_url.trim()),
-                    naukri_connected: Boolean(formState.naukri_url.trim()),
+                    linkedin_connected: Boolean(trimmedLinkedinUrl),
+                    naukri_connected: Boolean(trimmedNaukriUrl),
                   },
                   false,
                   true
                 ).then(async (savedOk) => {
-                  if (savedOk && enteredNewSmtpPass && formState.smtp_user.trim()) {
+                  if (savedOk && enteredNewSmtpPass && trimmedSmtpUser) {
                     const testRes = await fetch("/api/student/smtp-test", { method: "POST" }).catch(
                       () => null
                     );
@@ -10094,6 +10152,9 @@ export function StudentPortal({
               </div>
             </form>
           )}
+          <footer className="mt-8">
+            <MapaBrandFooter />
+          </footer>
         </main>
       </div>
 

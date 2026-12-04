@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 import {
@@ -6,6 +7,13 @@ import {
 } from "@/lib/upi-gateway";
 
 export const dynamic = "force-dynamic";
+
+function safeSecretEqual(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 /**
  * Real-Time Bank SMS / PhonePe Notification Webhook (AuraPay / UPILerify Architecture)
@@ -16,7 +24,19 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(request: Request) {
   const expectedSecret = getUpiWebhookSecret();
-  const { searchParams } = new URL(request.url);
+  const headerSecret = request.headers.get("x-upi-webhook-secret")?.trim() || "";
+  const authHeader = request.headers.get("authorization")?.trim() || "";
+  const bearerSecret = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  const providedSecret = headerSecret || bearerSecret;
+
+  if (!expectedSecret || !providedSecret || !safeSecretEqual(providedSecret, expectedSecret)) {
+    return NextResponse.json(
+      { ok: false, error: "Unauthorized webhook secret" },
+      { status: 401 }
+    );
+  }
 
   let body: {
     text?: string;
@@ -27,7 +47,6 @@ export async function POST(request: Request) {
     utr?: string;
     payerUpiId?: string;
     source?: "sms_webhook" | "phonepe_notification" | string;
-    secret?: string;
   } = {};
 
   try {
@@ -36,24 +55,6 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { ok: false, error: "Invalid JSON payload" },
       { status: 400 }
-    );
-  }
-
-  const headerSecret =
-    request.headers.get("x-upi-webhook-secret") ||
-    request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ||
-    "";
-  const providedSecret = (
-    headerSecret ||
-    searchParams.get("secret") ||
-    body.secret ||
-    ""
-  ).trim();
-
-  if (!providedSecret || providedSecret !== expectedSecret) {
-    return NextResponse.json(
-      { ok: false, error: "Unauthorized webhook secret" },
-      { status: 401 }
     );
   }
 

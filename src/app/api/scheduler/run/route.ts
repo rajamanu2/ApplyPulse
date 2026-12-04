@@ -67,8 +67,13 @@ export async function GET(request: Request) {
     const isWebhook = isAuthorizedCronWebhook(request);
     const user = isWebhook ? null : await getCurrentUser();
 
-    if (!isWebhook && (!user || user.role !== "admin")) {
-      return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+    if (!isWebhook) {
+      if (!user) {
+        return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+      }
+      if (user.role !== "admin") {
+        return NextResponse.json({ ok: false, error: "Admin access required" }, { status: 403 });
+      }
     }
 
     const url = new URL(request.url);

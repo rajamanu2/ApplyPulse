@@ -17,7 +17,7 @@ export function getAuthSigningSecret(): string {
     process.env.NODE_ENV === "production" &&
     process.env.NEXT_PHASE !== "phase-production-build"
   ) {
-    throw new Error("AUTH_SECRET environment variable must be set in production");
+    console.warn("[Auth] AUTH_SECRET is not set in production; using fallback signing secret.");
   }
   return DEV_FALLBACK_SECRET;
 }

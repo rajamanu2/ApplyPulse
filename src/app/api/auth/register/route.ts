@@ -81,8 +81,19 @@ export async function POST(request: Request) {
       { status: 429 }
     );
   }
+  let rawBody: unknown;
   try {
-    const body = (await request.json()) as {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+  }
+
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 });
+  }
+
+  try {
+    const body = rawBody as {
       email?: string;
       password?: string;
       full_name?: string;
@@ -104,13 +115,28 @@ export async function POST(request: Request) {
       notice_period?: string;
     };
 
+    const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     const email = (body.email || "").trim().toLowerCase();
-    const password = body.password || "";
+    const password = typeof body.password === "string" ? body.password : "";
     const fullName = (body.full_name || "").trim();
 
     if (!email || !password || !fullName) {
       return NextResponse.json(
         { error: "Full name, email, and password are required." },
+        { status: 400 }
+      );
+    }
+
+    if (!EMAIL_REGEX.test(email)) {
+      return NextResponse.json(
+        { error: "Please provide a valid email address." },
+        { status: 400 }
+      );
+    }
+
+    if (password.length < 6) {
+      return NextResponse.json(
+        { error: "Password must be at least 6 characters long." },
         { status: 400 }
       );
     }

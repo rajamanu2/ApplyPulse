@@ -16,8 +16,11 @@ export const maxDuration = 60;
 
 export async function POST(request: Request) {
   const user = await getCurrentUser();
-  if (!user || user.role !== "student") {
+  if (!user) {
     return NextResponse.json({ error: "Student login required" }, { status: 401 });
+  }
+  if (user.role !== "student") {
+    return NextResponse.json({ error: "Student access required" }, { status: 403 });
   }
 
   try {

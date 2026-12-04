@@ -49,13 +49,6 @@ const nextConfig: NextConfig = {
                 ".*(HTTrack|httrack|Cyotek|WebCopier|SiteSucker|Teleport|Offline Explorer|WebStripper|WebSucker|wget|Wget|curl/|libwww-perl|python-requests|python-urllib|aiohttp|httpx|Scrapy|scrapy|Go-http-client|axios/|node-fetch|nikto|sqlmap|masscan|dirbuster|gobuster|feroxbuster|wpscan|nuclei|zgrab|ia_archiver|CCBot|GPTBot|Bytespider).*",
             },
           ],
-          missing: [
-            {
-              type: "header",
-              key: "x-vercel-cron",
-              value: "1",
-            },
-          ],
           destination: "/api/blocked",
         },
       ],

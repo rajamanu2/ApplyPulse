@@ -65,6 +65,40 @@ export function getDb(): DatabaseSync {
     fs.mkdirSync(RESUMES_DIR, { recursive: true });
   }
 
+  const shouldBootstrapDataDir =
+    process.env.NODE_ENV === "production" ||
+    process.env.BOOTSTRAP_DATA_DIR === "true";
+
+  if (shouldBootstrapDataDir && !fs.existsSync(DB_PATH)) {
+    const bundledDataDir = path.join(process.cwd(), "data");
+    const bundledDbPath = path.join(bundledDataDir, "portal.db");
+    const bundledResumesDir = path.join(bundledDataDir, "resumes");
+
+    if (
+      path.resolve(bundledDbPath) !== path.resolve(DB_PATH) &&
+      fs.existsSync(bundledDbPath)
+    ) {
+      try {
+        fs.copyFileSync(bundledDbPath, DB_PATH);
+        if (
+          path.resolve(bundledResumesDir) !== path.resolve(RESUMES_DIR) &&
+          fs.existsSync(bundledResumesDir)
+        ) {
+          for (const entry of fs.readdirSync(bundledResumesDir, { withFileTypes: true })) {
+            if (entry.isFile()) {
+              const destFile = path.join(RESUMES_DIR, entry.name);
+              if (!fs.existsSync(destFile)) {
+                fs.copyFileSync(path.join(bundledResumesDir, entry.name), destFile);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        console.error("[DB] Failed copying bundled data to DATA_DIR:", err);
+      }
+    }
+  }
+
   if (IS_SERVERLESS && !fs.existsSync(DB_PATH)) {
     const candidateSeedPaths = [
       path.join(process.cwd(), "seed", "portal.seed.db"),

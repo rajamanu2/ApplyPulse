@@ -2,8 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { analyzeResumeTextAts } from "@/lib/ats-analyzer";
 
 export async function POST(req: NextRequest) {
+  let body: { resumeText?: unknown; targetRole?: unknown; jobDescription?: unknown };
   try {
-    const body = await req.json();
+    body = await req.json();
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: "Invalid JSON payload" },
+      { status: 400 }
+    );
+  }
+
+  try {
     const resumeText = String(body?.resumeText || "").trim();
     const targetRole = String(body?.targetRole || "").trim();
     const jobDescription = String(body?.jobDescription || "").trim();

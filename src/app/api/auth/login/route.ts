@@ -20,10 +20,21 @@ export async function POST(request: Request) {
       { status: 429 }
     );
   }
+  let rawBody: unknown;
   try {
-    const body = (await request.json()) as { email?: string; password?: string };
-    const email = (body.email || "").trim().toLowerCase();
-    const password = body.password || "";
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+  }
+
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 });
+  }
+
+  try {
+    const body = rawBody as { email?: unknown; password?: unknown };
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    const password = typeof body.password === "string" ? body.password : "";
 
     if (!email || !password) {
       return NextResponse.json({ error: "Email and password are required." }, { status: 400 });
@@ -36,7 +47,26 @@ export async function POST(request: Request) {
       .prepare("SELECT id, email, password_hash, full_name, role FROM users WHERE lower(email) = ?")
       .get(email);
 
-    if (!user || !bcrypt.compareSync(password, String(user.password_hash))) {
+    if (!user) {
+      return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
+    }
+
+    const storedHash = String(user.password_hash || "");
+    if (!storedHash) {
+      return NextResponse.json(
+        { error: "This account uses Google Sign-In. Please sign in with Google or reset your password." },
+        { status: 401 }
+      );
+    }
+
+    let passwordMatches = false;
+    try {
+      passwordMatches = bcrypt.compareSync(password, storedHash);
+    } catch {
+      passwordMatches = false;
+    }
+
+    if (!passwordMatches) {
       return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
     }
 
@@ -46,13 +76,17 @@ export async function POST(request: Request) {
     await setSessionCookie(userId, role);
 
     if (role !== "admin") {
-      const store = await cookies();
-      const emailStr = String(user.email);
-      const emailScopedCookieName = getOverlayCookieNameForEmail(emailStr);
-      const rawOverlay =
-        store.get(emailScopedCookieName)?.value || store.get(OVERLAY_COOKIE_NAME)?.value;
-      applyServerlessStateOverlay(rawOverlay, userId, emailStr);
-      await saveServerlessStateOverlay(userId);
+      try {
+        const store = await cookies();
+        const emailStr = String(user.email);
+        const emailScopedCookieName = getOverlayCookieNameForEmail(emailStr);
+        const rawOverlay =
+          store.get(emailScopedCookieName)?.value || store.get(OVERLAY_COOKIE_NAME)?.value;
+        applyServerlessStateOverlay(rawOverlay, userId, emailStr);
+        await saveServerlessStateOverlay(userId);
+      } catch {
+        // Non-blocking overlay sync
+      }
     }
 
     return NextResponse.json({

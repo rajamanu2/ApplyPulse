@@ -233,7 +233,9 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (loading) return;
     setLoading(true);
+    let shouldCallSuccess = false;
     try {
       const endpoint =
         mode === "login" ? "/api/auth/login" : "/api/auth/register";
@@ -275,24 +277,50 @@ export function AuthView({ onSuccess, notify }: AuthViewProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const rawText = await res.text().catch(() => "");
+      let data: {
+        error?: string;
+        message?: string;
+        user?: { full_name?: string };
+      } = {};
+      let nonHtmlTextError = "";
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as typeof data;
+        } catch {
+          const trimmed = rawText.trim();
+          if (trimmed && !trimmed.startsWith("<")) {
+            nonHtmlTextError = trimmed.slice(0, 180);
+          }
+        }
+      }
       if (!res.ok) {
-        notify(data.error || "Authentication failed", "error");
+        notify(
+          data.error ||
+            data.message ||
+            nonHtmlTextError ||
+            `Authentication failed (HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""})`,
+          "error"
+        );
       } else {
+        const displayName = data.user?.full_name || email.trim();
         notify(
           mode === "login"
-            ? `Welcome back, ${data.user.full_name}`
+            ? `Welcome back, ${displayName}`
             : candidateTrack === "student_passout"
-            ? `Welcome, ${data.user.full_name}! Campus Student Full Access (₹0) activated.`
-            : `Welcome, ${data.user.full_name}! Working Professional workspace ready.`,
+            ? `Welcome, ${displayName}! Campus Student Full Access (₹0) activated.`
+            : `Welcome, ${displayName}! Working Professional workspace ready.`,
           "success"
         );
-        onSuccess();
+        shouldCallSuccess = true;
       }
     } catch {
       notify("Unable to reach server. Please try again.", "error");
     } finally {
       setLoading(false);
+    }
+    if (shouldCallSuccess) {
+      onSuccess();
     }
   }
 

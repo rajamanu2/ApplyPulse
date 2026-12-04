@@ -16,6 +16,32 @@ import { hasWorkingProfessionalSignals } from "@/lib/track-regulation";
 
 export const dynamic = "force-dynamic";
 
+function asOptionalString(val: unknown): string | null {
+  if (typeof val === "string") return val;
+  if (typeof val === "number" && Number.isFinite(val)) return String(val);
+  return null;
+}
+
+function asOptionalStringArray(val: unknown): string[] | null {
+  if (!Array.isArray(val)) return null;
+  return val
+    .map((item) => (typeof item === "string" || typeof item === "number" ? String(item).trim() : ""))
+    .filter(Boolean);
+}
+
+function asOptionalFiniteInt(val: unknown): number | null {
+  if (typeof val === "number") {
+    return Number.isFinite(val) ? Math.trunc(val) : null;
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? Math.trunc(parsed) : null;
+  }
+  return null;
+}
+
 function ensureDualPersonaColumns(db: ReturnType<typeof getDb>) {
   const migrations = [
     "ALTER TABLE student_profiles ADD COLUMN candidate_track TEXT DEFAULT 'student_passout'",
@@ -127,8 +153,19 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  let rawBody: unknown;
   try {
-    const body = (await request.json()) as {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON request body" }, { status: 400 });
+  }
+
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: "Request body must be a JSON object" }, { status: 400 });
+  }
+
+  try {
+    const body = rawBody as {
       full_name?: string;
       phone?: string;
       college_branch?: string;
@@ -166,6 +203,18 @@ export async function PATCH(request: Request) {
       notice_period?: string;
     };
 
+    let normalizedSmtpPort: number | null = null;
+    if (body.smtp_port !== undefined && body.smtp_port !== null && String(body.smtp_port).trim() !== "") {
+      const parsedPort = asOptionalFiniteInt(body.smtp_port);
+      if (parsedPort === null || parsedPort < 0 || parsedPort > 65535) {
+        return NextResponse.json(
+          { error: "Invalid SMTP port. Must be a number between 1 and 65535." },
+          { status: 400 }
+        );
+      }
+      normalizedSmtpPort = parsedPort > 0 ? parsedPort : null;
+    }
+
     const db = getDb();
     ensureDualPersonaColumns(db);
 
@@ -174,14 +223,16 @@ export async function PATCH(request: Request) {
       .get(user.id) as { linkedin_url?: string } | undefined;
     const prevLinkedInUrl = sanitizeLinkedInUrl(String(prevUserRow?.linkedin_url || "")).publicUrl;
 
+    const rawLinkedIn = asOptionalString(body.linkedin_url);
     const cleanedLinkedIn =
-      body.linkedin_url !== undefined ? sanitizeLinkedInUrl(body.linkedin_url).publicUrl : null;
+      rawLinkedIn !== null ? sanitizeLinkedInUrl(rawLinkedIn).publicUrl : null;
 
+    const rawCollegeBranch = asOptionalString(body.college_branch);
     const sanitizedCollegeBranch =
-      body.college_branch !== undefined
-        ? isCorruptedFieldValue(body.college_branch)
+      rawCollegeBranch !== null
+        ? isCorruptedFieldValue(rawCollegeBranch)
           ? ""
-          : body.college_branch.trim()
+          : rawCollegeBranch.trim()
         : null;
 
     db.prepare(
@@ -197,14 +248,14 @@ export async function PATCH(request: Request) {
            naukri_connected = COALESCE(?, naukri_connected)
        WHERE id = ?`
     ).run(
-      body.full_name ?? null,
-      body.phone ?? null,
+      asOptionalString(body.full_name),
+      asOptionalString(body.phone),
       sanitizedCollegeBranch,
-      body.graduation_year ?? null,
-      body.center ?? null,
+      asOptionalString(body.graduation_year),
+      asOptionalString(body.center),
       cleanedLinkedIn,
       typeof body.linkedin_connected === "boolean" ? (body.linkedin_connected ? 1 : 0) : null,
-      body.naukri_url ?? null,
+      asOptionalString(body.naukri_url),
       typeof body.naukri_connected === "boolean" ? (body.naukri_connected ? 1 : 0) : null,
       user.id
     );
@@ -297,18 +348,32 @@ export async function PATCH(request: Request) {
         ? decryptSecret(String(prevSmtpRow.smtp_pass))
         : "";
 
+      const rawSmtpHost = asOptionalString(body.smtp_host);
+      const normalizedSmtpHost = rawSmtpHost !== null ? rawSmtpHost.trim() || prevHost : null;
+      const rawSmtpUser = asOptionalString(body.smtp_user);
+      const normalizedSmtpUser = rawSmtpUser !== null ? rawSmtpUser.trim() : null;
+      const rawSmtpPass = asOptionalString(body.smtp_pass);
+      const normalizedSmtpPass = rawSmtpPass !== null ? rawSmtpPass.trim() : null;
+
       const smtpHostChanged =
-        body.smtp_host !== undefined && String(body.smtp_host).trim() !== prevHost;
+        normalizedSmtpHost !== null && normalizedSmtpHost !== prevHost;
       const smtpPortChanged =
-        typeof body.smtp_port === "number" && body.smtp_port !== prevPort;
+        normalizedSmtpPort !== null && normalizedSmtpPort !== prevPort;
       const smtpUserChanged =
-        body.smtp_user !== undefined && String(body.smtp_user).trim() !== prevUser;
+        normalizedSmtpUser !== null && normalizedSmtpUser !== prevUser;
       const smtpPassChanged =
-        typeof body.smtp_pass === "string" &&
-        body.smtp_pass !== "" &&
-        body.smtp_pass !== prevPass;
+        normalizedSmtpPass !== null &&
+        normalizedSmtpPass !== "" &&
+        normalizedSmtpPass !== prevPass;
       const smtpCredsChanged =
         smtpHostChanged || smtpPortChanged || smtpUserChanged || smtpPassChanged;
+
+      const normalizedSkills = asOptionalStringArray(body.skills);
+      const normalizedTargetRoles = asOptionalStringArray(body.target_roles);
+      const normalizedPreferredLocations = asOptionalStringArray(body.preferred_locations);
+      const normalizedDailyLimit = asOptionalFiniteInt(body.daily_limit);
+      const normalizedMinMatchScore = asOptionalFiniteInt(body.min_match_score);
+      const normalizedActiveBacklogs = asOptionalFiniteInt(body.active_backlogs);
 
       db.prepare(
         `UPDATE student_profiles
@@ -342,51 +407,55 @@ export async function PATCH(request: Request) {
              updated_at = datetime('now')
          WHERE user_id = ?`
       ).run(
-        body.headline ?? null,
-        Array.isArray(body.skills) ? JSON.stringify(normalizeAndDedupeSkills(body.skills)) : null,
-        Array.isArray(body.target_roles) ? JSON.stringify(body.target_roles) : null,
-        Array.isArray(body.preferred_locations) ? JSON.stringify(body.preferred_locations) : null,
-        body.experience_level ?? null,
-        body.min_salary ?? null,
+        asOptionalString(body.headline),
+        normalizedSkills !== null ? JSON.stringify(normalizeAndDedupeSkills(normalizedSkills)) : null,
+        normalizedTargetRoles !== null ? JSON.stringify(normalizedTargetRoles) : null,
+        normalizedPreferredLocations !== null ? JSON.stringify(normalizedPreferredLocations) : null,
+        asOptionalString(body.experience_level),
+        asOptionalString(body.min_salary),
         typeof body.auto_apply_enabled === "boolean" ? (body.auto_apply_enabled ? 1 : 0) : null,
-        typeof body.daily_limit === "number" ? Math.max(1, Math.min(100, body.daily_limit)) : null,
-        typeof body.min_match_score === "number"
-          ? Math.max(10, Math.min(95, body.min_match_score))
+        normalizedDailyLimit !== null ? Math.max(1, Math.min(100, normalizedDailyLimit)) : null,
+        normalizedMinMatchScore !== null
+          ? Math.max(10, Math.min(95, normalizedMinMatchScore))
           : null,
         typeof body.onboarding_completed === "boolean"
           ? body.onboarding_completed
             ? 1
             : 0
           : null,
-        body.smtp_host ?? null,
-        typeof body.smtp_port === "number" ? body.smtp_port : null,
-        body.smtp_user ?? null,
-        body.smtp_pass ?? null,
-        body.smtp_pass ?? null,
-        body.smtp_pass ? encryptSecret(body.smtp_pass) : null,
+        normalizedSmtpHost,
+        normalizedSmtpPort,
+        normalizedSmtpUser,
+        normalizedSmtpPass,
+        normalizedSmtpPass,
+        normalizedSmtpPass ? encryptSecret(normalizedSmtpPass) : null,
         smtpCredsChanged ? 1 : 0,
-        body.email_subject_template ?? null,
-        body.email_body_template ?? null,
+        asOptionalString(body.email_subject_template),
+        asOptionalString(body.email_body_template),
         normalizedTrack,
-        body.cgpa ?? null,
-        typeof body.active_backlogs === "number" ? Math.max(0, body.active_backlogs) : null,
+        asOptionalString(body.cgpa),
+        normalizedActiveBacklogs !== null ? Math.max(0, normalizedActiveBacklogs) : null,
         normalizedProjectsJson,
-        body.internship_summary ?? null,
-        body.years_of_experience ?? null,
-        body.current_company ?? null,
-        body.current_designation ?? null,
-        body.current_ctc ?? null,
-        body.notice_period ?? null,
+        asOptionalString(body.internship_summary),
+        asOptionalString(body.years_of_experience),
+        asOptionalString(body.current_company),
+        asOptionalString(body.current_designation),
+        asOptionalString(body.current_ctc),
+        asOptionalString(body.notice_period),
         user.id
       );
     }
 
     if (user.role === "student") {
-      if (cleanedLinkedIn && cleanedLinkedIn !== prevLinkedInUrl) {
-        await syncLinkedInProfileForStudent(user.id, { linkedinUrl: cleanedLinkedIn });
+      try {
+        if (cleanedLinkedIn && cleanedLinkedIn !== prevLinkedInUrl) {
+          await syncLinkedInProfileForStudent(user.id, { linkedinUrl: cleanedLinkedIn });
+        }
+        // Always keep linkedin_profile_json synchronized with manual profile & persona edits
+        syncStoredLinkedInProfileWithEdits(user.id);
+      } catch {
+        // Non-blocking LinkedIn enrichment
       }
-      // Always keep linkedin_profile_json synchronized with manual profile & persona edits
-      syncStoredLinkedInProfileWithEdits(user.id);
     }
 
     if (normalizedTrack) {
@@ -412,7 +481,11 @@ export async function PATCH(request: Request) {
     const updatedProfile = getStudentProfileById(user.id);
     const extra = readPersonaFieldsFromDb(db, user.id);
 
-    await setSessionCookie(user.id, user.role);
+    try {
+      await setSessionCookie(user.id, user.role);
+    } catch {
+      // Non-blocking session cookie refresh
+    }
     await saveServerlessStateOverlay(user.id);
 
     return NextResponse.json({

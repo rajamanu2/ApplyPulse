@@ -15,6 +15,7 @@ import {
   HOMEPAGE_FAQS,
   PLATFORM_SEO_PAGES,
 } from "@/lib/seo-config";
+import { MapaBrandFooter } from "./MapaBrandFooter";
 
 export function SeoLandingSections() {
   return (
@@ -345,6 +346,24 @@ export function SeoLandingSections() {
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 pt-1">
               <ShieldCheck className="w-4 h-4" /> Safe, Match-Scored Job Automation
             </div>
+            <p className="text-xs text-[#52525b] leading-relaxed pt-1">
+              A platform from{" "}
+              <a
+                href="https://mapasoftec.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-[#1d1d1f] hover:text-indigo-700 underline decoration-black/20 underline-offset-2"
+              >
+                mapasoftec.com
+              </a>{" "}
+              · Need help?{" "}
+              <a
+                href="mailto:people.info@mapasoftec.com"
+                className="font-semibold text-indigo-700 hover:text-indigo-800 no-underline"
+              >
+                people.info@mapasoftec.com
+              </a>
+            </p>
           </div>
 
           <div>
@@ -406,9 +425,7 @@ export function SeoLandingSections() {
             </ul>
           </div>
         </div>
-        <div className="border-t border-black/5 py-4 text-center text-xs text-[#6e6e73]">
-          © {new Date().getFullYear()} ApplyPulse Career OS. All rights reserved.
-        </div>
+        <MapaBrandFooter />
       </footer>
     </div>
   );

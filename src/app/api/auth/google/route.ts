@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, shouldUseSecureCookie } from "@/lib/auth";
 import {
   buildGoogleAuthUrl,
   isGoogleOAuthConfigured,
@@ -48,7 +48,7 @@ export async function GET(request: Request) {
   });
 
   const store = await cookies();
-  const isSecure = Boolean(process.env.VERCEL || process.env.COOKIE_SECURE === "true");
+  const isSecure = shouldUseSecureCookie();
 
   store.set(GOOGLE_STATE_COOKIE_NAME, signedState, {
     httpOnly: true,

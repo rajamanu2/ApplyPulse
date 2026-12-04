@@ -489,8 +489,19 @@ export function buildOrganizationJsonLd(siteUrl: string) {
     name: "ApplyPulse",
     url: siteUrl,
     logo: `${siteUrl}/icon.svg`,
+    email: "people.info@mapasoftec.com",
+    parentOrganization: {
+      "@type": "Organization",
+      name: "MAPA Softec",
+      url: "https://mapasoftec.com",
+    },
+    contactPoint: {
+      "@type": "ContactPoint",
+      contactType: "customer support",
+      email: "people.info@mapasoftec.com",
+    },
     description:
-      "AI-powered job auto-apply platform, 5-pillar ATS resume checker, direct HR outreach engine, and placement operating system across 125+ global and Indian job portals.",
+      "AI-powered job auto-apply platform from MAPA Softec (mapasoftec.com), featuring a 5-pillar ATS resume checker, direct HR outreach engine, and placement operating system across 125+ global and Indian job portals.",
   };
 }
 
