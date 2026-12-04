@@ -203,12 +203,11 @@ function resolveTargetFromParams(params: {
 }
 
 export async function GET(request: Request) {
-  const user = await getCurrentUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
   try {
+    const user = await getCurrentUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const { searchParams } = new URL(request.url);
     const jobIdParam = searchParams.get("jobId");
     const hrContactIdParam = searchParams.get("hrContactId");
@@ -257,13 +256,15 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const user = await getCurrentUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
   try {
-    const body = ((await request.json().catch(() => ({}))) || {}) as {
+    const user = await getCurrentUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const rawBody = await request.json().catch(() => ({}));
+    const body = (
+      rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}
+    ) as {
       action?: "generate" | "regenerate_all_applications";
       studentId?: number;
       applicationId?: number;

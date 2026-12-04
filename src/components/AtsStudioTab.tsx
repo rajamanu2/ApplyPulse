@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Sparkles,
   CheckCircle2,
@@ -796,22 +796,54 @@ export function AtsStudioTab({
     ]
   );
 
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const scanSeqRef = useRef(0);
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fallbackAnalysisRef = useRef(fallbackAnalysis);
+  const fallbackCoverLetterRef = useRef(fallbackCoverLetter);
+
+  useEffect(() => {
+    fallbackAnalysisRef.current = fallbackAnalysis;
+  }, [fallbackAnalysis]);
+
+  useEffect(() => {
+    fallbackCoverLetterRef.current = fallbackCoverLetter;
+  }, [fallbackCoverLetter]);
+
+  useEffect(() => {
+    return () => {
+      scanAbortRef.current?.abort();
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
+
   const fetchStudioCoverLetter = useCallback(
     async (opts?: {
       styleOverride?: CoverLetterStyleOption;
       forceCustom?: boolean;
       jobOverrideId?: number | null;
+      signal?: AbortSignal;
     }) => {
       const isCustom = opts?.forceCustom ?? scanMode === "custom";
       const activeJobId =
         opts?.jobOverrideId !== undefined ? opts.jobOverrideId : selectedJobId;
       const styleToUse = opts?.styleOverride || coverLetterStyle;
+      const localFallback = fallbackCoverLetterRef.current;
+
+      const localController = opts?.signal ? null : new AbortController();
+      const activeSignal = opts?.signal ?? localController!.signal;
+      const timeoutId = localController
+        ? setTimeout(() => localController.abort(), 15_000)
+        : null;
 
       setLoadingCoverLetter(true);
       try {
         const res = await fetch("/api/student/cover-letter", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: activeSignal,
           body: JSON.stringify({
             action: "generate",
             jobId: isCustom ? undefined : activeJobId ?? undefined,
@@ -820,21 +852,42 @@ export function AtsStudioTab({
             customJd: isCustom ? customJdText.trim() || undefined : undefined,
             style: styleToUse,
           }),
-        }).catch(() => null);
+        });
 
-        if (res && res.ok) {
+        if (res.ok) {
           const rawJson = (await res.json()) as Record<string, unknown>;
-          const normalized = normalizeCoverLetterApi(rawJson, fallbackCoverLetter);
+          const normalized = normalizeCoverLetterApi(rawJson, localFallback);
           setCoverLetterData(normalized);
           setEditableClSubject(normalized.subject);
           setEditableClBody(normalized.body);
         } else {
-          setCoverLetterData(fallbackCoverLetter);
-          setEditableClSubject(fallbackCoverLetter.subject);
-          setEditableClBody(fallbackCoverLetter.body);
+          const errBody = await res.json().catch(() => ({})) as Record<string, unknown>;
+          const errMsg = String(
+            errBody?.error || `Cover letter generator failed (HTTP ${res.status}); showing local draft.`
+          );
+          notify(errMsg, "error");
+          setCoverLetterData(localFallback);
+          setEditableClSubject(localFallback.subject);
+          setEditableClBody(localFallback.body);
         }
+      } catch (err: any) {
+        if (err?.name === "AbortError") {
+          if (localController) {
+            setCoverLetterData(localFallback);
+            setEditableClSubject(localFallback.subject);
+            setEditableClBody(localFallback.body);
+          }
+          return;
+        }
+        notify(err?.message || "Could not reach Cover Letter generator; showing local draft.", "error");
+        setCoverLetterData(localFallback);
+        setEditableClSubject(localFallback.subject);
+        setEditableClBody(localFallback.body);
       } finally {
-        setLoadingCoverLetter(false);
+        if (timeoutId) clearTimeout(timeoutId);
+        if (!activeSignal.aborted || localController) {
+          setLoadingCoverLetter(false);
+        }
       }
     },
     [
@@ -844,7 +897,7 @@ export function AtsStudioTab({
       customJobTitle,
       customCompany,
       customJdText,
-      fallbackCoverLetter,
+      notify,
     ]
   );
 
@@ -883,6 +936,23 @@ export function AtsStudioTab({
       const activeJobId =
         opts?.jobOverrideId !== undefined ? opts.jobOverrideId : selectedJobId;
 
+      if (isCustom && !customJdText.trim()) {
+        const msg = "Please paste a Job Description before scanning a custom JD.";
+        setApiError(msg);
+        notify(msg, "error");
+        return;
+      }
+
+      const scanSeq = ++scanSeqRef.current;
+      scanAbortRef.current?.abort();
+      const controller = new AbortController();
+      scanAbortRef.current = controller;
+      let timedOut = false;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 15_000);
+
       setLoadingAts(true);
       setLoadingCopilot(true);
       setApiError(null);
@@ -897,25 +967,38 @@ export function AtsStudioTab({
             jobId: activeJobId ?? undefined,
           };
 
+      const localFallback = fallbackAnalysisRef.current;
+
       try {
         const [atsRes, copilotRes] = await Promise.all([
           fetch("/api/student/ats-analyze", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
             body: JSON.stringify(payload),
-          }).catch(() => null),
+          }).catch((err) => {
+            if (err?.name === "AbortError") throw err;
+            return null;
+          }),
           fetch("/api/student/copilot", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
             body: JSON.stringify(payload),
-          }).catch(() => null),
+          }).catch((err) => {
+            if (err?.name === "AbortError") throw err;
+            return null;
+          }),
         ]);
+
+        if (controller.signal.aborted || scanSeqRef.current !== scanSeq) return;
 
         const errors: string[] = [];
 
         if (atsRes && atsRes.ok) {
           const rawJson = (await atsRes.json()) as Record<string, unknown>;
-          const normalized = normalizeApiAnalysis(rawJson, fallbackAnalysis);
+          if (scanSeqRef.current !== scanSeq) return;
+          const normalized = normalizeApiAnalysis(rawJson, localFallback);
           setAtsData(normalized);
           const resolvedExp =
             profile.years_of_experience || profile.linkedin_profile?.totalExperience;
@@ -929,13 +1012,14 @@ export function AtsStudioTab({
               ? `Live ATS Analyzer failed (HTTP ${atsRes.status}); showing local estimate.`
               : "Could not reach Live ATS Analyzer; showing local estimate."
           );
-          setAtsData(fallbackAnalysis);
-          setResumeRoleHeadline(fallbackAnalysis.targetRole);
-          setResumeSummary(fallbackAnalysis.tailoredSummary);
+          setAtsData(localFallback);
+          setResumeRoleHeadline(localFallback.targetRole);
+          setResumeSummary(localFallback.tailoredSummary);
         }
 
         if (copilotRes && copilotRes.ok) {
           const kit = (await copilotRes.json()) as CareerCopilotKit;
+          if (scanSeqRef.current !== scanSeq) return;
           setCopilotData(kit);
           const liTemplate = kit.outreachTemplates?.find((t) => t.id === "linkedin_note");
           if (liTemplate) {
@@ -956,10 +1040,30 @@ export function AtsStudioTab({
         void fetchStudioCoverLetter({
           forceCustom: isCustom,
           jobOverrideId: activeJobId,
+          signal: controller.signal,
         });
+      } catch (err: any) {
+        if (err?.name === "AbortError") {
+          if (timedOut && scanSeqRef.current === scanSeq) {
+            setAtsData(localFallback);
+            setResumeRoleHeadline(localFallback.targetRole);
+            setResumeSummary(localFallback.tailoredSummary);
+            setApiError("Live ATS scan timed out after 15s; showing local estimate.");
+          }
+          return;
+        }
+        if (scanSeqRef.current === scanSeq) {
+          setApiError(err?.message || "Failed to run ATS & Copilot scan.");
+        }
       } finally {
-        setLoadingAts(false);
-        setLoadingCopilot(false);
+        clearTimeout(timeoutId);
+        if (scanSeqRef.current === scanSeq) {
+          setLoadingAts(false);
+          setLoadingCopilot(false);
+          if (scanAbortRef.current === controller) {
+            scanAbortRef.current = null;
+          }
+        }
       }
     },
     [
@@ -968,19 +1072,25 @@ export function AtsStudioTab({
       customJobTitle,
       customCompany,
       customJdText,
-      fallbackAnalysis,
       profile.years_of_experience,
       profile.linkedin_profile?.totalExperience,
+      fetchStudioCoverLetter,
+      notify,
     ]
   );
 
-  // Trigger live scan when selected portal job, uploaded resume, or profile skills change
+  const runFullScanRef = useRef(runFullScan);
+
+  useEffect(() => {
+    runFullScanRef.current = runFullScan;
+  }, [runFullScan]);
+
+  // Trigger live scan only when scanMode, selected portal job, uploaded resume, or profile skills change
   useEffect(() => {
     if (scanMode === "portal") {
-      void runFullScan({ forceCustom: false, jobOverrideId: selectedJobId });
+      void runFullScanRef.current({ forceCustom: false, jobOverrideId: selectedJobId });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedJobId, profile.skills.length, profile.resume_filename]);
+  }, [scanMode, selectedJobId, profile.skills.length, profile.resume_filename]);
 
   const activeAts = atsData || fallbackAnalysis;
   const activeCoverLetter = coverLetterData || fallbackCoverLetter;
@@ -993,7 +1103,10 @@ export function AtsStudioTab({
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       notify(`Copied ${label} to clipboard!`, "info");
-      setTimeout(() => {
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+      copyTimeoutRef.current = setTimeout(() => {
         setCopiedKey((prev) => (prev === key ? null : prev));
       }, 1800);
     } catch {
@@ -1007,6 +1120,10 @@ export function AtsStudioTab({
     try {
       await onAddSkills(skillsToAdd);
       await runFullScan();
+    } catch (err: any) {
+      const msg = err?.message || "Failed to add skills to your profile.";
+      setApiError(msg);
+      notify(msg, "error");
     } finally {
       setAddingSkillKey(null);
     }
@@ -1868,9 +1985,9 @@ export function AtsStudioTab({
                 </div>
                 {activeAts.missingCriticalKeywords.length > 0 ? (
                   <div className="flex flex-wrap gap-2">
-                    {activeAts.missingCriticalKeywords.map((kw) => (
+                    {activeAts.missingCriticalKeywords.map((kw, idx) => (
                       <button
-                        key={kw}
+                        key={`${kw}-${idx}`}
                         type="button"
                         disabled={addingSkillKey === kw}
                         onClick={() => void handleAddSkillsAndRescan([kw], kw)}
@@ -1896,9 +2013,9 @@ export function AtsStudioTab({
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {activeAts.matchedKeywords.length > 0 ? (
-                    activeAts.matchedKeywords.map((kw) => (
+                    activeAts.matchedKeywords.map((kw, idx) => (
                       <span
-                        key={kw}
+                        key={`${kw}-${idx}`}
                         className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold"
                       >
                         <Check className="w-3 h-3 text-emerald-600" />
@@ -1920,9 +2037,9 @@ export function AtsStudioTab({
                     Bonus Differentiator Keywords (Optional 1-Click Add)
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {activeAts.missingBonusKeywords.map((kw) => (
+                    {activeAts.missingBonusKeywords.map((kw, idx) => (
                       <button
-                        key={kw}
+                        key={`${kw}-${idx}`}
                         type="button"
                         disabled={addingSkillKey === `bonus-${kw}`}
                         onClick={() => void handleAddSkillsAndRescan([kw], `bonus-${kw}`)}
@@ -1949,9 +2066,9 @@ export function AtsStudioTab({
               </div>
 
               <div className="space-y-2.5">
-                {activeAts.formatChecks.map((chk) => (
+                {activeAts.formatChecks.map((chk, idx) => (
                   <div
-                    key={chk.label}
+                    key={`${chk.label}-${idx}`}
                     className={`rounded-2xl p-3.5 border flex items-start gap-3 ${
                       chk.passed
                         ? "bg-emerald-50/45 border-emerald-200/80"
@@ -2181,7 +2298,7 @@ export function AtsStudioTab({
               <button
                 type="button"
                 onClick={() => {
-                  const plainText = [
+                  const sections: string[] = [
                     resumeFullName.toUpperCase(),
                     resumeRoleHeadline ?? activeAts.targetRole,
                     `${resumePhone} | ${resumeEmail} | ${resumeLocation}${
@@ -2193,15 +2310,68 @@ export function AtsStudioTab({
                     "",
                     "TECHNICAL & DOMAIN SKILLS",
                     resumeSkills.join(", "),
-                    "",
-                    "PROFESSIONAL EXPERIENCE",
-                    ...resumeExperiences.map(
-                      (e) =>
-                        `${e.title} — ${e.company} (${e.duration})\n${(e.highlights || [])
-                          .map((h) => `• ${h}`)
-                          .join("\n")}`
-                    ),
-                  ].join("\n");
+                  ];
+
+                  if (resumeExperiences.length > 0) {
+                    sections.push("", "PROFESSIONAL EXPERIENCE");
+                    resumeExperiences.forEach((e, idx) => {
+                      const extra =
+                        idx === 0 && includeUpgradedBullets
+                          ? activeAts.bulletUpgrades.slice(0, 2).map((b) => b.upgraded)
+                          : [];
+                      const spotlight =
+                        idx === 0 && customHighlightBullet.trim()
+                          ? [customHighlightBullet.trim()]
+                          : [];
+                      const bullets = Array.from(
+                        new Set([...spotlight, ...(e.highlights || []), ...extra])
+                      ).slice(0, 5);
+                      sections.push(
+                        `${e.title} — ${e.company} (${e.duration})${
+                          bullets.length > 0
+                            ? `\n${bullets.map((h) => `• ${h}`).join("\n")}`
+                            : ""
+                        }`
+                      );
+                    });
+                  }
+
+                  if (
+                    resumeProjects.length > 0 ||
+                    (resumeExperiences.length === 0 && customHighlightBullet.trim())
+                  ) {
+                    sections.push("", "KEY PROJECTS & TECHNICAL DELIVERABLES");
+                    if (resumeExperiences.length === 0 && customHighlightBullet.trim()) {
+                      sections.push(`• ${customHighlightBullet.trim()}`);
+                    }
+                    resumeProjects.forEach((proj) => {
+                      sections.push(`• ${proj}`);
+                    });
+                  }
+
+                  if (resumeCerts.length > 0) {
+                    sections.push("", "CERTIFICATIONS & VERIFIED CREDENTIALS");
+                    resumeCerts.forEach((c) => {
+                      sections.push(
+                        `• ${c.name} — ${c.issuer}${c.date ? ` (${c.date})` : ""}${
+                          c.credentialId ? ` · Credential ID: ${c.credentialId}` : ""
+                        }`
+                      );
+                    });
+                  }
+
+                  if (resumeEducation.length > 0) {
+                    sections.push("", "EDUCATION");
+                    resumeEducation.forEach((ed) => {
+                      sections.push(
+                        `${ed.degree}${ed.school ? ` — ${ed.school}` : ""}${
+                          ed.year ? ` (${ed.year})` : ""
+                        }`
+                      );
+                    });
+                  }
+
+                  const plainText = sections.join("\n");
                   copyText("plain-ats-resume", plainText, "Plain-Text ATS Resume");
                 }}
                 className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-[#f5f5f7] hover:bg-black/8 text-xs font-bold text-[#1d1d1f] cursor-pointer"
@@ -2439,16 +2609,20 @@ export function AtsStudioTab({
                     <button
                       key={st.id}
                       type="button"
+                      disabled={loadingCoverLetter}
                       onClick={() => {
                         setCoverLetterStyle(st.id);
                         void fetchStudioCoverLetter({ styleOverride: st.id });
                       }}
-                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                         active
                           ? "bg-[#1d1d1f] text-white shadow-2xs"
                           : "bg-[#f5f5f7] text-[#52525b] hover:text-[#1d1d1f]"
                       }`}
                     >
+                      {loadingCoverLetter && active && (
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                      )}
                       {st.label}
                     </button>
                   );
@@ -2503,13 +2677,13 @@ export function AtsStudioTab({
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {activeCoverLetter.relevantTech.map((tech) => {
+                {activeCoverLetter.relevantTech.map((tech, idx) => {
                   const isDirectMatch = activeCoverLetter.jdMatchedTech.some(
                     (m) => m.toLowerCase() === tech.toLowerCase()
                   );
                   return (
                     <span
-                      key={tech}
+                      key={`${tech}-${idx}`}
                       className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold border ${
                         isDirectMatch
                           ? "bg-emerald-50 text-emerald-800 border-emerald-300"
@@ -3064,7 +3238,31 @@ export function AtsStudioTab({
       {/* ===================================================================== */}
       {subTab === "salary" && (
         <div className="space-y-5 min-w-0 max-w-full">
-          {/* Salary & CTC Intelligence Card */}
+          {loadingCopilot && !copilotData ? (
+            <div className="bento-card rounded-[28px] p-10 text-center text-xs font-semibold text-[#6e6e73] flex items-center justify-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
+              <span>Loading Levels.fyi-style CTC bands &amp; negotiation scripts...</span>
+            </div>
+          ) : !copilotData ? (
+            <div className="bento-card rounded-[28px] p-10 text-center space-y-3">
+              <div className="text-sm font-bold text-[#1d1d1f]">
+                Could not load Salary Benchmark &amp; Recruiter Scripts
+              </div>
+              <p className="text-xs text-[#6e6e73]">
+                The career copilot endpoint returned an error or was unreachable.
+              </p>
+              <button
+                type="button"
+                onClick={() => void runFullScan()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full btn-indigo text-xs font-bold cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry Copilot Scan
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Salary & CTC Intelligence Card */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 min-w-0">
             <div className="xl:col-span-7 min-w-0 max-w-full bento-card rounded-[28px] p-6 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -3284,6 +3482,8 @@ export function AtsStudioTab({
               })}
             </div>
           </div>
+            </>
+          )}
         </div>
       )}
 

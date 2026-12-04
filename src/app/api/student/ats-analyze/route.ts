@@ -3,15 +3,15 @@ import { getCurrentUser } from "@/lib/auth";
 import { analyzeAtsForStudent } from "@/lib/ats-analyzer";
 
 export async function GET(request: Request) {
-  const user = await getCurrentUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  if (user.role !== "student") {
-    return NextResponse.json({ error: "Student account required" }, { status: 403 });
-  }
-
   try {
+    const user = await getCurrentUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (user.role !== "student") {
+      return NextResponse.json({ error: "Student account required" }, { status: 403 });
+    }
+
     const url = new URL(request.url);
     const jobIdParam = url.searchParams.get("jobId");
     const parsedJobId =
@@ -26,6 +26,7 @@ export async function GET(request: Request) {
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (err) {
+    console.error("[API /api/student/ats-analyze GET] Error:", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to analyze ATS score" },
       { status: 500 }
@@ -34,16 +35,19 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const user = await getCurrentUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  if (user.role !== "student") {
-    return NextResponse.json({ error: "Student account required" }, { status: 403 });
-  }
-
   try {
-    const body = (await request.json().catch(() => ({}))) as {
+    const user = await getCurrentUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (user.role !== "student") {
+      return NextResponse.json({ error: "Student account required" }, { status: 403 });
+    }
+
+    const rawBody = await request.json().catch(() => ({}));
+    const body = (
+      rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}
+    ) as {
       jobId?: number | string | null;
       customJobTitle?: string;
       customCompany?: string;
@@ -72,6 +76,7 @@ export async function POST(request: Request) {
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (err) {
+    console.error("[API /api/student/ats-analyze POST] Error:", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to analyze ATS score" },
       { status: 500 }
