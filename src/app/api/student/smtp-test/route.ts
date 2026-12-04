@@ -10,40 +10,37 @@ import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 export const maxDuration = 60;
 
 export async function POST() {
-  const user = await getCurrentUser();
-  if (!user || user.role !== "student") {
-    return NextResponse.json({ error: "Student login required" }, { status: 401 });
-  }
-
-  const profile = getStudentProfileById(user.id, true);
-  if (!profile) {
-    return NextResponse.json({ error: "Profile not found" }, { status: 404 });
-  }
-
-  const resumeRes = resolveRequiredResumeAttachment(user.id, profile, user);
-  if (!resumeRes.ok) {
-    return NextResponse.json({ error: resumeRes.error, code: "RESUME_REQUIRED" }, { status: 400 });
-  }
-
-  const sampleRole = profile.target_roles?.[0] || profile.current_designation || "Software Engineer";
-  const generated = generateTailoredCoverLetter(profile, {
-    company: "ApplyPulse Partner Hiring Team",
-    roleTitle: sampleRole,
-    location: "India / Remote",
-    channel: "hr_email",
-  });
-
   try {
+    const user = await getCurrentUser();
+    if (!user || user.role !== "student") {
+      return NextResponse.json({ error: "Student login required" }, { status: 401 });
+    }
+
+    const profile = getStudentProfileById(user.id, true);
+    if (!profile) {
+      return NextResponse.json({ error: "Profile not found" }, { status: 404 });
+    }
+
+    const resumeRes = resolveRequiredResumeAttachment(user.id, profile, user);
+
+    const sampleRole = profile.target_roles?.[0] || profile.current_designation || "Software Engineer";
+    const generated = generateTailoredCoverLetter(profile, {
+      company: "ApplyPulse Partner Hiring Team",
+      roleTitle: sampleRole,
+      location: "India / Remote",
+      channel: "hr_email",
+    });
+
     const res = await sendHrEmail({
       to: profile.smtp_user || profile.email,
       subject: `[Test Preview] ${generated.subject}`,
       body: generated.body,
       replyTo: profile.email,
       studentName: profile.linkedin_profile?.fullName?.trim() || profile.full_name,
-      resumePath: resumeRes.source === "disk" ? resumeRes.path : undefined,
-      resumeFilename: resumeRes.filename,
-      resumeBuffer: resumeRes.bytes,
-      resumeContentType: resumeRes.contentType,
+      resumePath: resumeRes.ok && resumeRes.source === "disk" ? resumeRes.path : undefined,
+      resumeFilename: resumeRes.ok ? resumeRes.filename : undefined,
+      resumeBuffer: resumeRes.ok ? resumeRes.bytes : undefined,
+      resumeContentType: resumeRes.ok ? resumeRes.contentType : undefined,
       studentSmtp: {
         host: profile.smtp_host,
         port: profile.smtp_port,
@@ -51,7 +48,7 @@ export async function POST() {
         pass: profile.smtp_pass,
       },
       googleOAuthUserId: profile.google_gmail_connected ? user.id : undefined,
-      requireAttachment: true,
+      requireAttachment: false,
     });
 
     if (!res.success) {

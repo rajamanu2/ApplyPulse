@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { ImapFlow } from "imapflow";
 import { getCurrentUser } from "@/lib/auth";
-import { encryptSecret } from "@/lib/crypto";
+import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { getDb } from "@/lib/db";
 import {
   extractImapErrorDetails,
@@ -32,10 +32,19 @@ export async function POST(request: Request) {
     const gmailAddress = String(body?.gmailAddress || body?.email || "")
       .trim()
       .toLowerCase();
-    const cleanAppPassword = String(body?.appPassword || body?.password || "").replace(
+    const db = getDb();
+    let cleanAppPassword = String(body?.appPassword || body?.password || "").replace(
       /[\s-]+/g,
       ""
     );
+    if (!cleanAppPassword) {
+      const savedRow = db
+        .prepare("SELECT smtp_pass FROM student_profiles WHERE user_id = ? LIMIT 1")
+        .get(user.id) as { smtp_pass?: string } | undefined;
+      if (savedRow?.smtp_pass) {
+        cleanAppPassword = decryptSecret(String(savedRow.smtp_pass)).replace(/[\s-]+/g, "");
+      }
+    }
 
     if (!gmailAddress || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmailAddress)) {
       return NextResponse.json(
@@ -118,7 +127,6 @@ export async function POST(request: Request) {
     }
 
     // 2. Encrypt & persist verified Gmail credentials + reset watermark for clean [Gmail]/All Mail scan
-    const db = getDb();
     const encryptedPass = encryptSecret(cleanAppPassword);
 
     db.prepare("INSERT OR IGNORE INTO student_profiles (user_id) VALUES (?)").run(user.id);

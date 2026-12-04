@@ -72,20 +72,23 @@ function readExtraPersonaFields(db: ReturnType<typeof getDb>, userId: number) {
 }
 
 export async function GET() {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const db = getDb();
 
-  // Ensure live jobs exist on cold local DB without blocking already-seeded containers
+  // Ensure live jobs exist on cold local DB without blocking initial login/bootstrap render
   const totalLiveJobs = Number(
     (db.prepare("SELECT COUNT(*) as c FROM jobs").get() as { c: number } | undefined)?.c || 0
   );
   if (totalLiveJobs < 25 && !globalThis.__apcInitialJobsSynced) {
     globalThis.__apcInitialJobsSynced = true;
-    await syncOpenJobsFromApis();
+    syncOpenJobsFromApis().catch((err) =>
+      console.warn("[Bootstrap] Background initial job sync failed:", err)
+    );
   }
 
   if (!globalThis.__apcCoverLettersUpgradedV7) {
@@ -388,4 +391,8 @@ export async function GET() {
     profilePayload,
     hackathons,
   });
+  } catch (err) {
+    console.error("[API /api/student/bootstrap GET] Error:", err);
+    return NextResponse.json({ error: "Failed to load portal bootstrap" }, { status: 500 });
+  }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback, useRef } from "react";
+import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import {
   LayoutDashboard,
   Briefcase,
@@ -373,7 +373,41 @@ export function StudentPortal({
   onLogout,
   notify,
 }: StudentPortalProps) {
-  const [activeTab, setActiveTab] = useState<TabKey>("overview");
+  const [activeTab, setActiveTabRaw] = useState<TabKey>("overview");
+  const activeTabRef = useRef<TabKey>("overview");
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+  const formStateDirtyRef = useRef(false);
+  const personaDirtyRef = useRef(false);
+  const setActiveTab = useCallback((nextTab: TabKey) => {
+    if (
+      activeTabRef.current === "settings" &&
+      nextTab !== "settings" &&
+      (formStateDirtyRef.current || personaDirtyRef.current)
+    ) {
+      if (typeof window !== "undefined") {
+        const proceed = window.confirm(
+          "You have unsaved changes in Settings. Leave without saving?"
+        );
+        if (!proceed) return;
+      }
+      formStateDirtyRef.current = false;
+      personaDirtyRef.current = false;
+    }
+    setActiveTabRaw(nextTab);
+  }, []);
+  const copyToClipboard = useCallback(
+    async (text: string, successMsg: string, level: "success" | "info" = "success") => {
+      try {
+        await navigator.clipboard.writeText(text);
+        notify(successMsg, level);
+      } catch {
+        notify("Clipboard permission denied — please copy manually.", "error");
+      }
+    },
+    [notify]
+  );
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState<1 | 2 | 3>(1);
@@ -394,9 +428,7 @@ export function StudentPortal({
     configured?: boolean;
     callbackUrl?: string;
   } | null>(null);
-  const [showGoogleSetupTip, setShowGoogleSetupTip] = useState(false);
   const [showGmailGuideModal, setShowGmailGuideModal] = useState(false);
-  const [copiedCallback, setCopiedCallback] = useState(false);
   const [showAppPass, setShowAppPass] = useState(false);
   const [gmailLiveConnected, setGmailLiveConnected] = useState<boolean>(
     Boolean((profile.smtp_verified && profile.has_smtp_pass) || profile.google_gmail_connected)
@@ -503,7 +535,6 @@ export function StudentPortal({
   const gmailAutoSyncInFlightRef = useRef(false);
   const lastGmailAutoSyncAtRef = useRef(0);
   const lastKnownInboxCountRef = useRef(0);
-  const [simulatingReply, setSimulatingReply] = useState<string | null>(null);
   const [draftingAiReply, setDraftingAiReply] = useState(false);
   const [sendingAiReply, setSendingAiReply] = useState(false);
   const [downloadingIcs, setDownloadingIcs] = useState(false);
@@ -618,9 +649,6 @@ export function StudentPortal({
   const [newLocation, setNewLocation] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
   const [switchingTrack, setSwitchingTrack] = useState(false);
-
-  const formStateDirtyRef = useRef(false);
-  const personaDirtyRef = useRef(false);
 
   const parseCommaList = (raw: string) =>
     Array.from(
@@ -782,8 +810,6 @@ export function StudentPortal({
     setPreferredLocationsDraft(profile.preferred_locations.join(", "));
   }, [profile, user.email, user.center]);
 
-  const initialVaultChecked = useRef(false);
-
   // Profiles are 100% backend-DB authoritative; purge any legacy browser vault keys.
   useEffect(() => {
     if (typeof window === "undefined" || !user?.email) return;
@@ -795,32 +821,6 @@ export function StudentPortal({
       // Safari Private Mode safety
     }
   }, [user?.email]);
-
-  const backupVaultToBrowser = useCallback(async () => {
-    // No-op: profile, resume, and credentials persist in backend DB rather than browser localStorage.
-  }, []);
-
-  const checkAndRestoreVault = useCallback(
-    async (
-      _currentServerResumeFilename?: string,
-      _currentServerResumeText?: string,
-      _serverProfileMeta?: {
-        has_smtp_pass?: boolean;
-        smtp_user?: string;
-        smtp_verified?: boolean;
-        google_gmail_connected?: boolean;
-        onboarding_completed?: boolean;
-        skills?: unknown[];
-      }
-    ) => {
-      void _currentServerResumeFilename;
-      void _currentServerResumeText;
-      void _serverProfileMeta;
-      initialVaultChecked.current = true;
-      return false;
-    },
-    []
-  );
 
   const loadData = useCallback(async (forceSyncForms = false) => {
     const applyAtsPayload = (atsData: Record<string, unknown> | null | undefined) => {
@@ -1008,30 +1008,8 @@ export function StudentPortal({
     const bootRes = await fetch("/api/student/bootstrap", { cache: "no-store" }).catch(() => null);
     if (bootRes && bootRes.ok) {
       try {
-        let boot = await bootRes.json();
+        const boot = await bootRes.json();
         if (boot && boot.ok) {
-          // Check if cold container needs 16KB browser vault restoration
-          const prof = (boot.profilePayload?.profile || boot.profilePayload) as Record<string, unknown> | undefined;
-          const serverResumeFilename = typeof prof?.resume_filename === "string" ? prof.resume_filename : "";
-          const serverResumeText = typeof prof?.resume_text === "string" ? prof.resume_text : "";
-          const restored = await checkAndRestoreVault(serverResumeFilename, serverResumeText, {
-            has_smtp_pass: Boolean(prof?.has_smtp_pass),
-            smtp_user: typeof prof?.smtp_user === "string" ? prof.smtp_user : "",
-            smtp_verified: Boolean(prof?.smtp_verified),
-            google_gmail_connected: Boolean(prof?.google_gmail_connected),
-            onboarding_completed: Boolean(prof?.onboarding_completed),
-            skills: Array.isArray(prof?.skills) ? prof.skills : [],
-          });
-          if (restored) {
-            await onRefreshSession().catch(() => null);
-            const freshBootRes = await fetch("/api/student/bootstrap", { cache: "no-store" }).catch(() => null);
-            if (freshBootRes && freshBootRes.ok) {
-              const freshBoot = await freshBootRes.json().catch(() => null);
-              if (freshBoot && freshBoot.ok) {
-                boot = freshBoot;
-              }
-            }
-          }
 
           const list: JobItem[] = Array.isArray(boot.jobs) ? boot.jobs : [];
           setJobs(list);
@@ -1120,7 +1098,7 @@ export function StudentPortal({
       setLoadDataError("Unable to load portal data. Please check your connection and retry.");
     }
     setLastLiveSyncAt(new Date().toISOString());
-  }, [checkAndRestoreVault, onRefreshSession]);
+  }, []);
 
   // Live Real-Time Server-Sent Events (SSE) Connection (/api/realtime/stream)
   // Reconnects cleanly with exponential backoff on Vercel serverless stream recycle
@@ -1169,10 +1147,8 @@ export function StudentPortal({
           const comp = parsed?.data?.company ? ` from ${parsed.data.company}` : "";
           notify(`📩 New HR Reply detected in Gmail${comp}!`, "success");
           void loadData(false);
-          void backupVaultToBrowser();
         } else if (evType === "application_created" || evType === "application_updated") {
           void loadData(false);
-          void backupVaultToBrowser();
         } else if (evType === "subscription_updated") {
           const newPlan = parsed?.data?.planName || parsed?.data?.planId || "";
           notify(
@@ -1181,17 +1157,14 @@ export function StudentPortal({
           );
           setQuotaUpgradeBanner(null);
           void loadData(false);
-          void backupVaultToBrowser();
         } else if (evType === "jobs_synced") {
           notify("🌐 Live job feeds synced in real time!", "info");
           void loadData(false);
         } else if (evType === "auto_apply_done") {
           void loadData(false);
-          void backupVaultToBrowser();
         } else if (evType === "persona_updated") {
           setQuotaUpgradeBanner(null);
           void loadData(false);
-          void backupVaultToBrowser();
         } else if (evType === "interview_stage_completed") {
           const lvl = parsed?.data?.levelNumber || parsed?.data?.level;
           const sc = parsed?.data?.score;
@@ -1202,7 +1175,6 @@ export function StudentPortal({
             "success"
           );
           void loadData(false);
-          void backupVaultToBrowser();
         }
       } catch {
         // Ignore non-JSON SSE heartbeat frames
@@ -1294,7 +1266,7 @@ export function StudentPortal({
       window.removeEventListener("pagehide", closeEs);
       closeEs();
     };
-  }, [loadData, notify, backupVaultToBrowser]);
+  }, [loadData, notify]);
 
   useEffect(() => {
     loadData(false);
@@ -1352,7 +1324,6 @@ export function StudentPortal({
       if (newReplies > 0 || matchedApps > 0 || countDelta > 0) {
         const displayCount = Math.max(newReplies, matchedApps, countDelta);
         void loadData(false);
-        void backupVaultToBrowser();
         notify(
           `📩 Live Gmail Sync: ${displayCount} new HR ${displayCount === 1 ? "reply" : "replies"} synced!`,
           "success"
@@ -1363,7 +1334,7 @@ export function StudentPortal({
     } finally {
       gmailAutoSyncInFlightRef.current = false;
     }
-  }, [canLiveSyncGmail, loadData, backupVaultToBrowser, notify]);
+  }, [canLiveSyncGmail, loadData, notify]);
 
   useEffect(() => {
     if (!canLiveSyncGmail || typeof window === "undefined") return;
@@ -1440,7 +1411,8 @@ export function StudentPortal({
     if (rawGmailSync) {
       window.history.replaceState({}, "", window.location.pathname);
       try {
-        const decoded = JSON.parse(decodeURIComponent(escape(atob(rawGmailSync))));
+        const bin = atob(rawGmailSync);
+        const decoded = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))));
         const importedEmails = Array.isArray(decoded)
           ? decoded
           : Array.isArray(decoded?.emails)
@@ -1453,26 +1425,34 @@ export function StudentPortal({
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ importedEmails }),
-          }).then(async (r) => {
-            const data = await r.json().catch(() => ({}));
-            if (Array.isArray(data?.messages)) {
-              setInboxMessages(data.messages);
-              if (data.messages[0]) {
-                setSelectedInboxId(data.messages[0].id);
+          })
+            .then(async (r) => {
+              const data = await r.json().catch(() => ({}));
+              if (!r.ok) {
+                notify(data?.error || "Could not sync Gmail replies from browser tab.", "error");
+                return;
               }
-            }
-            setActiveTab("inbox");
-            await loadData();
-            const matchedArr: string[] = Array.isArray(data?.matchedCompanies)
-              ? data.matchedCompanies
-              : [];
-            const matchedSuffix =
-              matchedArr.length > 0 ? ` (${matchedArr.slice(0, 5).join(", ")})` : "";
-            notify(
-              `📩 Synced HR & Recruiter emails from your open Gmail tab!${matchedSuffix}`,
-              "success"
-            );
-          });
+              if (Array.isArray(data?.messages)) {
+                setInboxMessages(data.messages);
+                if (data.messages[0]) {
+                  setSelectedInboxId(data.messages[0].id);
+                }
+              }
+              setActiveTab("inbox");
+              await loadData();
+              const matchedArr: string[] = Array.isArray(data?.matchedCompanies)
+                ? data.matchedCompanies
+                : [];
+              const matchedSuffix =
+                matchedArr.length > 0 ? ` (${matchedArr.slice(0, 5).join(", ")})` : "";
+              notify(
+                `📩 Synced HR & Recruiter emails from your open Gmail tab!${matchedSuffix}`,
+                "success"
+              );
+            })
+            .catch(() => {
+              notify("Network error while syncing Gmail replies from browser tab.", "error");
+            });
         }
       } catch {
         // ignore malformed gmail_sync param
@@ -1484,7 +1464,8 @@ export function StudentPortal({
     if (!rawSync) return;
     window.history.replaceState({}, "", window.location.pathname);
     try {
-      const decoded = JSON.parse(decodeURIComponent(escape(atob(rawSync))));
+      const bin = atob(rawSync);
+      const decoded = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))));
       fetch("/api/student/linkedin-sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1493,14 +1474,21 @@ export function StudentPortal({
           pastedText: decoded.rawText || undefined,
           livePayload: decoded.livePayload || undefined,
         }),
-      }).then(async (r) => {
-        if (r.ok) {
-          notify("Synced full LinkedIn Experience, Certifications & Profile from your browser tab!", "success");
-          setActiveTab("profile");
-          await onRefreshSession();
-          await loadData();
-        }
-      });
+      })
+        .then(async (r) => {
+          const data = await r.json().catch(() => ({}));
+          if (r.ok) {
+            notify("Synced full LinkedIn Experience, Certifications & Profile from your browser tab!", "success");
+            setActiveTab("profile");
+            await onRefreshSession();
+            await loadData();
+          } else {
+            notify(data?.error || "Could not sync LinkedIn profile from browser tab.", "error");
+          }
+        })
+        .catch(() => {
+          notify("Network error while syncing LinkedIn profile from browser tab.", "error");
+        });
     } catch {
       // ignore malformed param
     }
@@ -1552,7 +1540,6 @@ export function StudentPortal({
               "success"
             );
             await loadData();
-            void backupVaultToBrowser();
           }
         } catch {
           // ignore
@@ -1565,7 +1552,7 @@ export function StudentPortal({
       window.location.origin
     );
     return () => window.removeEventListener("message", onExtMessage);
-  }, [loadData, notify, backupVaultToBrowser]);
+  }, [loadData, notify]);
 
   async function handleSyncGmailReplies(forceFullOrEvent: boolean | React.MouseEvent = false) {
     const isGmailConnected = !!(gmailLiveConnected || profile.smtp_verified || profile.google_gmail_connected);
@@ -1663,9 +1650,7 @@ export function StudentPortal({
           setInboxMessages(data.messages);
           if (data.messages[0]) setSelectedInboxId(data.messages[0].id);
         }
-        await onRefreshSession();
-        await loadData();
-        void backupVaultToBrowser();
+        await Promise.all([onRefreshSession(), loadData()]);
         const syncedCount = data.syncResult?.newReplies ?? 0;
         notify(
           syncedCount > 0
@@ -1713,9 +1698,7 @@ export function StudentPortal({
           setInboxMessages(data.messages);
           if (data.messages[0]) setSelectedInboxId(data.messages[0].id);
         }
-        await onRefreshSession();
-        await loadData();
-        void backupVaultToBrowser();
+        await Promise.all([onRefreshSession(), loadData()]);
         setPasteRawEmailText("");
         setPasteSubjectHint("");
         const matched =
@@ -1749,7 +1732,7 @@ export function StudentPortal({
           ...logEmailForm,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         notify(`Saved HR message from ${logEmailForm.company} & updated Interview/Reply Tracker!`, "success");
         setShowLogEmailModal(false);
@@ -1771,6 +1754,8 @@ export function StudentPortal({
       } else {
         notify(data.error || "Could not save HR email", "error");
       }
+    } catch {
+      notify("Network error saving HR email. Please try again.", "error");
     } finally {
       setSavingLogEmail(false);
     }
@@ -1795,12 +1780,10 @@ export function StudentPortal({
           personaDirtyRef.current = false;
         }
         try {
-          await onRefreshSession();
-          await loadData(syncForms);
+          await Promise.all([onRefreshSession(), loadData(syncForms)]);
         } catch {
           // Profile already saved; avoid surfacing a false save error on refresh failure
         }
-        void backupVaultToBrowser();
         return true;
       }
       const rawText = await res.text().catch(() => "");
@@ -1971,7 +1954,6 @@ export function StudentPortal({
         personaDirtyRef.current = false;
         await onRefreshSession();
         await loadData(true);
-        void backupVaultToBrowser();
       } else {
         notify(data.error || "Could not sync LinkedIn profile", "error");
       }
@@ -2008,7 +1990,6 @@ export function StudentPortal({
         personaDirtyRef.current = false;
         await onRefreshSession();
         await loadData(true);
-        void backupVaultToBrowser();
       } else {
         notify(data.error || "LinkedIn PDF import failed", "error");
       }
@@ -2048,7 +2029,6 @@ export function StudentPortal({
         }
         await onRefreshSession();
         await loadData(true);
-        void backupVaultToBrowser();
         notify(
           `Saved ${data.filename} & matched jobs, ATS score, and cover letters to ${data.detectedSkills?.length || 0} extracted skill(s)!`,
           "success"
@@ -2076,7 +2056,7 @@ export function StudentPortal({
           smtp_host: (formState.smtp_host || "").trim() || "smtp.gmail.com",
           smtp_port: normalizedPort,
           smtp_user: (formState.smtp_user || "").trim(),
-          smtp_pass: (formState.smtp_pass || "").trim(),
+          smtp_pass: (formState.smtp_pass || "").replace(/[\s-]+/g, "").trim(),
         },
         true
       );
@@ -2242,7 +2222,6 @@ export function StudentPortal({
           const queueMsg = `0 HR emails sent · ${extQueue.length} external site(s) queued below. Open each site and click "Confirm Submitted" after applying.`;
           setSwarmSummary(queueMsg);
           await loadData();
-          void backupVaultToBrowser();
           const elapsed = Date.now() - startedAt;
           setTimeout(() => {
             setSwarmActive(false);
@@ -2267,7 +2246,6 @@ export function StudentPortal({
           `Dispatched ${emailsSentNow} verified HR email(s) with ${profile.resume_filename} attached.`
       );
       await loadData();
-      void backupVaultToBrowser();
       const elapsed = Date.now() - startedAt;
       const remainingVisualMs = Math.max(1200, 5200 - elapsed);
       setTimeout(() => {
@@ -2334,7 +2312,6 @@ export function StudentPortal({
         "info"
       );
       await loadData();
-      void backupVaultToBrowser();
     } catch {
       notify("Network error recording external site open", "error");
     }
@@ -2451,7 +2428,6 @@ export function StudentPortal({
         "success"
       );
       await loadData();
-      void backupVaultToBrowser();
       return;
     }
 
@@ -2529,7 +2505,7 @@ export function StudentPortal({
           roleTitle: item.roleTitle,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
         if (typeof data.applyUrl === "string" && data.applyUrl.trim()) {
           const resolvedUrl = data.applyUrl.trim();
@@ -2551,6 +2527,12 @@ export function StudentPortal({
           questions: Array.isArray(data.questions) ? data.questions : [],
           coverLetter: data.coverLetter || item.coverLetter || "",
         });
+      } else {
+        notify(
+          data?.error || "Could not load full application details — showing fallback profile fields.",
+          "error"
+        );
+        throw new Error(data?.error || "external-prepare failed");
       }
     } catch {
       // fallback minimal cockpit
@@ -2643,11 +2625,12 @@ export function StudentPortal({
         setCockpitItem(null);
         setCockpitData(null);
         await loadData();
-        void backupVaultToBrowser();
       } else {
         const err = await res.json().catch(() => ({}));
         notify(err.error || "Could not confirm submission", "error");
       }
+    } catch {
+      notify("Network error confirming submission. Please try again.", "error");
     } finally {
       setCockpitConfirmBusy(false);
     }
@@ -2678,7 +2661,6 @@ export function StudentPortal({
         );
         setConfirmingExternalApp(null);
         await loadData();
-        void backupVaultToBrowser();
       } else {
         notify(data.error || "Could not confirm external submission", "error");
       }
@@ -2700,7 +2682,6 @@ export function StudentPortal({
       if (res.ok) {
         notify(`Returned ${company} to 1-Click Queue without counting as submitted.`, "info");
         await loadData();
-        void backupVaultToBrowser();
       } else {
         notify(data.error || "Could not return application to queue", "error");
       }
@@ -2768,17 +2749,18 @@ export function StudentPortal({
     return re.test(haystack);
   }
 
-  function synthesizeCoverLetterForTarget(
-    target: {
-      company: string;
-      roleTitle: string;
-      jobDescription?: string;
-      jobTags?: string[];
-      companyType?: string;
-      hrNotes?: string;
-    },
-    style: CoverLetterTone = "executive"
-  ) {
+  const synthesizeCoverLetterForTarget = useCallback(
+    (
+      target: {
+        company: string;
+        roleTitle: string;
+        jobDescription?: string;
+        jobTags?: string[];
+        companyType?: string;
+        hrNotes?: string;
+      },
+      style: CoverLetterTone = "executive"
+    ) => {
     const li = profile.linkedin_profile;
     const resolvedName = (li?.fullName || profile.full_name || user.full_name || "Candidate").trim();
     const cleanLiUrl = li?.publicUrl || profile.linkedin_url || user.linkedin_url || "";
@@ -3217,7 +3199,7 @@ export function StudentPortal({
       hasResumeEvidence: Boolean(safeResume),
       hasLinkedInEvidence: expRoles.length > 0 || certs.length > 0,
     };
-  }
+  }, [profile, user, resumeTextExcerpt]);
 
   function openHrModal(contact: HrContact, toneOverride?: CoverLetterTone) {
     const chosenTone = toneOverride ?? hrCoverStyle;
@@ -3281,7 +3263,6 @@ export function StudentPortal({
         setSelectedContact(null);
         setHrModalError(null);
         await loadData();
-        void backupVaultToBrowser();
       } else {
         if (res.status === 402 || data.quotaReached) {
           setQuotaUpgradeBanner({
@@ -3306,34 +3287,6 @@ export function StudentPortal({
       notify(errMsg, "error");
     } finally {
       setSendingEmail(false);
-    }
-  }
-
-  async function handleSimulateHrReply(scenario: "interview" | "offer" | "assessment") {
-    setSimulatingReply(scenario);
-    try {
-      const res = await fetch("/api/student/inbox", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "simulate_reply", scenario }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setInboxFilter("all");
-        if (Array.isArray(data.messages) && data.messages.length > 0) {
-          setInboxMessages(data.messages);
-          setSelectedInboxId(data.messages[0].id);
-        } else if (data.result?.messageId || data.result?.id) {
-          setSelectedInboxId(Number(data.result.messageId || data.result.id));
-        }
-        await loadData();
-        const comp = data.result?.company || data.messages?.[0]?.company || "Recruiter";
-        notify(`🧪 Simulated live ${scenario.replace("_", " ")} email from ${comp}!`, "success");
-      } else {
-        notify(data.error || "Could not simulate HR reply", "error");
-      }
-    } finally {
-      setSimulatingReply(null);
     }
   }
 
@@ -3391,7 +3344,7 @@ export function StudentPortal({
           body: aiReplyDraft.body,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok !== false) {
         notify(
           data.message ||
@@ -3474,7 +3427,6 @@ export function StudentPortal({
           effectiveStatus === "applied" ? "success" : "info"
         );
         await loadData();
-        void backupVaultToBrowser();
       } else {
         notify(data.error || "Could not save application", "error");
       }
@@ -3508,7 +3460,6 @@ export function StudentPortal({
       if (res.ok) {
         notify(`Updated status to ${status}`, "info");
         await loadData();
-        void backupVaultToBrowser();
       } else {
         notify(data.error || "Could not update status", "error");
       }
@@ -3549,7 +3500,6 @@ export function StudentPortal({
         notify(`Saved HR reply / interview update for ${trackApp.company}!`, "success");
         setTrackApp(null);
         await loadData();
-        void backupVaultToBrowser();
       } else if (res.status === 400 && data.code === "CONFIRMATION_REQUIRED") {
         const pendingApp = trackApp;
         setTrackApp(null);
@@ -3603,7 +3553,7 @@ export function StudentPortal({
           style: chosenStyle,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.result?.body) {
         setPreviewApp((prev) =>
           prev
@@ -3802,6 +3752,73 @@ export function StudentPortal({
     trackApp,
     selectedContact,
   ]);
+
+  const [portalOriginForBookmarklet, setPortalOriginForBookmarklet] = useState("http://localhost:3000");
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      setPortalOriginForBookmarklet(window.location.origin);
+    }
+  }, []);
+
+  const categoryPlatformSet =
+    jobCategoryTab === "all"
+      ? null
+      : new Set(JOB_PLATFORMS.filter((p) => p.category === jobCategoryTab).map((p) => p.id));
+
+  const filteredJobs = jobs
+    .filter((j) => {
+      if (jobSource !== "all") {
+        if (j.source !== jobSource) return false;
+      } else if (categoryPlatformSet && !categoryPlatformSet.has(j.source)) {
+        return false;
+      }
+      if (onlySkillMatchedJobs) {
+        if (j.match_score < 65 && (!j.matched_skills || j.matched_skills.length === 0)) {
+          return false;
+        }
+      }
+      if (jobSearch.trim()) {
+        const q = jobSearch.toLowerCase();
+        return `${j.title} ${j.company} ${j.location} ${j.tags.join(" ")}`.toLowerCase().includes(q);
+      }
+      return true;
+    })
+    .sort((a, b) =>
+      jobSortBy === "latest"
+        ? b.id - a.id
+        : b.match_score - a.match_score || b.id - a.id
+    );
+
+  const activeJob =
+    filteredJobs.find((j) => j.id === activeJobId) || filteredJobs[0] || null;
+
+  const defaultAutoFillCoverLetter = useMemo(
+    () =>
+      synthesizeCoverLetterForTarget(
+        {
+          company: "Hiring Team",
+          roleTitle:
+            profile.target_roles[0] ||
+            profile.linkedin_profile?.openToRoles?.[0] ||
+            "Software Engineer",
+        },
+        "concise"
+      ).body,
+    [synthesizeCoverLetterForTarget, profile.target_roles, profile.linkedin_profile?.openToRoles]
+  );
+
+  const activeJobTailoredNote = useMemo(() => {
+    if (!activeJob) return null;
+    return synthesizeCoverLetterForTarget(
+      {
+        company: activeJob.company,
+        roleTitle: activeJob.title,
+        jobDescription: activeJob.description,
+        jobTags: activeJob.tags,
+      },
+      jobCoverStyle
+    );
+  }, [activeJob, jobCoverStyle, synthesizeCoverLetterForTarget]);
 
   // ONBOARDING WIZARD (Apple / Stripe Editorial Style)
   if (showOnboarding) {
@@ -4193,41 +4210,9 @@ export function StudentPortal({
   ).length;
   const totalUnapplied = unappliedJobsCount + unappliedHrCount;
 
-  const categoryPlatformSet =
-    jobCategoryTab === "all"
-      ? null
-      : new Set(JOB_PLATFORMS.filter((p) => p.category === jobCategoryTab).map((p) => p.id));
-
   const skillMatchedJobsCount = jobs.filter(
     (j) => j.match_score >= 65 || (j.matched_skills && j.matched_skills.length > 0)
   ).length;
-
-  const filteredJobs = jobs
-    .filter((j) => {
-      if (jobSource !== "all") {
-        if (j.source !== jobSource) return false;
-      } else if (categoryPlatformSet && !categoryPlatformSet.has(j.source)) {
-        return false;
-      }
-      if (onlySkillMatchedJobs) {
-        if (j.match_score < 65 && (!j.matched_skills || j.matched_skills.length === 0)) {
-          return false;
-        }
-      }
-      if (jobSearch.trim()) {
-        const q = jobSearch.toLowerCase();
-        return `${j.title} ${j.company} ${j.location} ${j.tags.join(" ")}`.toLowerCase().includes(q);
-      }
-      return true;
-    })
-    .sort((a, b) =>
-      jobSortBy === "latest"
-        ? b.id - a.id
-        : b.match_score - a.match_score || b.id - a.id
-    );
-
-  const activeJob =
-    filteredJobs.find((j) => j.id === activeJobId) || filteredJobs[0] || null;
 
   const filteredContacts = contacts.filter((c) => {
     if (!hrSearch.trim()) return true;
@@ -4286,17 +4271,6 @@ export function StudentPortal({
   const firstName = nameParts[0] || "";
   const lastName = nameParts.slice(1).join(" ") || "";
 
-  const defaultAutoFillCoverLetter = synthesizeCoverLetterForTarget(
-    {
-      company: "Hiring Team",
-      roleTitle:
-        profile.target_roles[0] ||
-        liProfile?.openToRoles?.[0] ||
-        "Software Engineer",
-    },
-    "concise"
-  ).body;
-
   const autoFillProfileSummary = {
     full_name: fullName,
     first_name: firstName,
@@ -4344,11 +4318,25 @@ export function StudentPortal({
 
   const bookmarkletUrl = `javascript:(function(){var d=${safeAutoFillJson};var filled=0;function setVal(el,val){if(!val||el.disabled||el.readOnly)return;var proto=el.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;var s=Object.getOwnPropertyDescriptor(proto,'value');if(s&&s.set){s.set.call(el,val);}else{el.value=val;}el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));filled++;}document.querySelectorAll('input,textarea').forEach(function(el){var t=(el.type||'').toLowerCase();if(['hidden','submit','button','checkbox','radio','file','password'].indexOf(t)!==-1)return;var k=[el.name,el.id,el.placeholder,el.getAttribute('aria-label'),el.autocomplete].filter(Boolean).join(' ').toLowerCase();if(el.tagName==='TEXTAREA'||/cover.?letter|cover|summary|bio|pitch|additional|message/.test(k)){if(/skill|tech/.test(k))setVal(el,d.skills);else setVal(el,d.cover_letter);}else if(/first.?name|fname|given/.test(k)){setVal(el,d.first_name);}else if(/last.?name|lname|surname|family/.test(k)){setVal(el,d.last_name);}else if(!/company|user.?name/.test(k)&&(/\\bname\\b|full.?name|applicant|candidate/.test(k))){setVal(el,d.name);}else if(t==='email'||/email|e-mail/.test(k)){setVal(el,d.email);}else if(t==='tel'||/phone|mobile|\\btel\\b|contact/.test(k)){setVal(el,d.phone);}else if(/linkedin/.test(k)){setVal(el,d.linkedin);}else if(/naukri|portfolio|website/.test(k)){setVal(el,d.naukri||d.linkedin);}else if(/city|location|address/.test(k)){setVal(el,d.city);}else if(/skill|tech|stack/.test(k)){setVal(el,d.skills);}else if(/headline|role|title/.test(k)){setVal(el,d.headline);}});var b=document.createElement('div');b.textContent='\\u26A1 ApplyPulse Auto-Filled '+filled+' field(s) for '+d.name;b.style.cssText='position:fixed;bottom:24px;right:24px;z-index:2147483647;background:#1d1d1f;color:#fff;padding:12px 20px;border-radius:999px;font:600 13px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,0.25);';document.body.appendChild(b);setTimeout(function(){b.remove();},3800);})();`;
 
-  const portalOriginForBookmarklet =
-    typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
   const gmailHrSearchUrl =
     "https://mail.google.com/mail/u/0/#search/in%3Aanywhere+(interview+OR+shortlisted+OR+assessment+OR+offer+OR+recruiter+OR+application)";
-  const gmailSyncBookmarkletUrl = `javascript:(function(){var items=[];document.querySelectorAll('tr.zA').forEach(function(r){if(items.length>=35)return;var emEl=r.querySelector('[email]');var fromEmail=emEl?emEl.getAttribute('email')||'':'';var fromName=emEl?(emEl.getAttribute('name')||emEl.innerText||'').trim():(r.querySelector('.yW')?r.querySelector('.yW').innerText.trim():'');var subjEl=r.querySelector('.bog')||r.querySelector('.y6');var subject=subjEl?subjEl.innerText.trim():'';var snipEl=r.querySelector('.y2');var snippet=snipEl?snipEl.innerText.replace(/^\\s*-\\s*/,'').trim():'';var dtEl=r.querySelector('.xW span[title]')||r.querySelector('.xW');var receivedAt=dtEl?(dtEl.getAttribute('title')||dtEl.innerText||'').trim():'';if(subject||fromEmail){items.push({fromName:fromName,fromEmail:fromEmail,subject:subject,snippet:snippet.slice(0,500),bodyText:snippet.slice(0,1200),receivedAt:receivedAt});}});var h2=document.querySelector('h2.hP');if(h2){var openSubj=h2.innerText.trim();document.querySelectorAll('div.gs').forEach(function(m){if(items.length>=40)return;var sEl=m.querySelector('[email]');var bodyEl=m.querySelector('.a3s');var bTxt=bodyEl?bodyEl.innerText.trim():'';if(sEl||bTxt){items.unshift({fromName:sEl?(sEl.getAttribute('name')||sEl.innerText||'').trim():'',fromEmail:sEl?sEl.getAttribute('email')||'':'',subject:openSubj,snippet:bTxt.slice(0,300),bodyText:bTxt.slice(0,3500)});}});}if(!items.length){alert('Open your Gmail tab (mail.google.com) showing HR or recruiter emails, then click this bookmark!');return;}var p=btoa(unescape(encodeURIComponent(JSON.stringify({emails:items.slice(0,35)}))));window.open('${portalOriginForBookmarklet}/?gmail_sync='+encodeURIComponent(p),'_blank');})();`;
+  const gmailSyncBookmarkletUrl = `javascript:(function(){var items=[];document.querySelectorAll('tr.zA').forEach(function(r){if(items.length>=35)return;var emEl=r.querySelector('[email]');var fromEmail=emEl?emEl.getAttribute('email')||'':'';var fromName=emEl?(emEl.getAttribute('name')||emEl.innerText||'').trim():(r.querySelector('.yW')?r.querySelector('.yW').innerText.trim():'');var subjEl=r.querySelector('.bog')||r.querySelector('.y6');var subject=subjEl?subjEl.innerText.trim():'';var snipEl=r.querySelector('.y2');var snippet=snipEl?snipEl.innerText.replace(/^\\s*-\\s*/,'').trim():'';var dtEl=r.querySelector('.xW span[title]')||r.querySelector('.xW');var receivedAt=dtEl?(dtEl.getAttribute('title')||dtEl.innerText||'').trim():'';if(subject||fromEmail){items.push({fromName:fromName,fromEmail:fromEmail,subject:subject,snippet:snippet.slice(0,500),bodyText:snippet.slice(0,1200),receivedAt:receivedAt});}});var h2=document.querySelector('h2.hP');if(h2){var openSubj=h2.innerText.trim();document.querySelectorAll('div.gs').forEach(function(m){if(items.length>=40)return;var sEl=m.querySelector('[email]');var bodyEl=m.querySelector('.a3s');var bTxt=bodyEl?bodyEl.innerText.trim():'';if(sEl||bTxt){items.unshift({fromName:sEl?(sEl.getAttribute('name')||sEl.innerText||'').trim():'',fromEmail:sEl?sEl.getAttribute('email')||'':'',subject:openSubj,snippet:bTxt.slice(0,300),bodyText:bTxt.slice(0,3500)});}});}if(!items.length){alert('Open your Gmail tab (mail.google.com) showing HR or recruiter emails, then click this bookmark!');return;}var p=btoa(Array.from(new TextEncoder().encode(JSON.stringify({emails:items.slice(0,35)})),function(b){return String.fromCharCode(b)}).join(''));window.open('${portalOriginForBookmarklet}/?gmail_sync='+encodeURIComponent(p),'_blank');})();`;
+  const linkedInSyncBookmarkletUrl = `javascript:(function(){var h1=document.querySelector('h1');var name=h1?h1.innerText.trim():'';var hlEl=document.querySelector('.text-body-medium.break-words');var headline=hlEl?hlEl.innerText.trim():'';var txt=(document.querySelector('main')||document.body).innerText.slice(0,14000);var payload=btoa(Array.from(new TextEncoder().encode(JSON.stringify({publicUrl:location.href.split('?')[0],rawText:txt,livePayload:{fullName:name,headline:headline}})),function(b){return String.fromCharCode(b)}).join(''));navigator.clipboard.writeText(txt).catch(function(){});window.open('${portalOriginForBookmarklet}/?linkedin_sync='+encodeURIComponent(payload),'_blank');})();`;
+  const setAutoFillBookmarkletHref = (el: HTMLAnchorElement | null) => {
+    if (el && el.getAttribute("href") !== bookmarkletUrl) {
+      el.setAttribute("href", bookmarkletUrl);
+    }
+  };
+  const setGmailBookmarkletHref = (el: HTMLAnchorElement | null) => {
+    if (el && el.getAttribute("href") !== gmailSyncBookmarkletUrl) {
+      el.setAttribute("href", gmailSyncBookmarkletUrl);
+    }
+  };
+  const setLinkedInBookmarkletHref = (el: HTMLAnchorElement | null) => {
+    if (el && el.getAttribute("href") !== linkedInSyncBookmarkletUrl) {
+      el.setAttribute("href", linkedInSyncBookmarkletUrl);
+    }
+  };
 
   function triggerSampleAutoFill() {
     setShowAutoFillPreview(true);
@@ -6485,8 +6473,7 @@ export function StudentPortal({
                           "--- JSON ---",
                           JSON.stringify(autoFillProfileSummary, null, 2),
                         ].join("\n");
-                        navigator.clipboard.writeText(summaryText);
-                        notify("Copied Full Auto-Fill JSON & Summary!", "success");
+                        void copyToClipboard(summaryText, "Copied Full Auto-Fill JSON & Summary!", "success");
                       }}
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full btn-indigo text-xs font-semibold cursor-pointer shrink-0"
                     >
@@ -6557,8 +6544,7 @@ export function StudentPortal({
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(field.value);
-                            notify(`Copied ${field.label}!`, "info");
+                            void copyToClipboard(field.value, `Copied ${field.label}!`, "info");
                           }}
                           title={`Copy ${field.label}`}
                           className="p-1.5 rounded-lg hover:bg-black/10 text-[#6e6e73] hover:text-[#1d1d1f] cursor-pointer shrink-0"
@@ -6686,9 +6672,7 @@ export function StudentPortal({
                     </div>
                     <div className="flex flex-wrap items-center gap-2.5">
                       <a
-                        ref={(el) => {
-                          if (el) el.setAttribute("href", bookmarkletUrl);
-                        }}
+                        ref={setAutoFillBookmarkletHref}
                         onClick={(e) => {
                           e.preventDefault();
                           triggerSampleAutoFill();
@@ -6712,8 +6696,8 @@ export function StudentPortal({
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(bookmarkletUrl);
-                          notify(
+                          void copyToClipboard(
+                            bookmarkletUrl,
                             "Copied Auto-Fill Bookmarklet Script! Paste it as a Bookmark URL in your browser.",
                             "success"
                           );
@@ -7049,9 +7033,9 @@ export function StudentPortal({
                     </div>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                    {externalApplyQueue.slice(0, 6).map((item) => (
+                    {externalApplyQueue.slice(0, 6).map((item, idx) => (
                       <div
-                        key={item.jobId}
+                        key={item.applicationId || item.jobId || `${item.company}-${item.roleTitle}-${idx}`}
                         className="rounded-2xl bg-white border border-black/10 p-3.5 flex flex-col justify-between gap-2.5"
                       >
                         <div>
@@ -7629,16 +7613,8 @@ export function StudentPortal({
                       </div>
 
                       {/* Tailored Cover Letter Preview (Resume + LinkedIn + JD-Aligned Tech) */}
-                      {(() => {
-                        const tailoredNote = synthesizeCoverLetterForTarget(
-                          {
-                            company: activeJob.company,
-                            roleTitle: activeJob.title,
-                            jobDescription: activeJob.description,
-                            jobTags: activeJob.tags,
-                          },
-                          jobCoverStyle
-                        );
+                      {activeJobTailoredNote && (() => {
+                        const tailoredNote = activeJobTailoredNote;
                         return (
                           <div className="space-y-2.5 min-w-0 max-w-full">
                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -7668,8 +7644,11 @@ export function StudentPortal({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    navigator.clipboard.writeText(tailoredNote.body);
-                                    notify("Copied tailored Resume + LinkedIn cover letter!", "success");
+                                    void copyToClipboard(
+                                      tailoredNote.body,
+                                      "Copied tailored Resume + LinkedIn cover letter!",
+                                      "success"
+                                    );
                                   }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 text-xs font-bold text-indigo-700 cursor-pointer"
                                 >
@@ -7719,7 +7698,7 @@ export function StudentPortal({
                         const isJobExternalOpened =
                           matchingJobApp?.status === "external_opened" ||
                           activeJob.application_status === "external_opened";
-                        const jobCoverText = buildCoverLetterForJob(activeJob);
+                        const jobCoverText = activeJobTailoredNote?.body ?? buildCoverLetterForJob(activeJob);
 
                         return (
                           <div className="space-y-2.5 pt-2">
@@ -7898,7 +7877,7 @@ export function StudentPortal({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleRunAutopilot("all", "all")}
+                    onClick={() => handleRunAutopilot("hr_email", "all")}
                     disabled={runningAutopilot}
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full btn-indigo text-xs font-semibold cursor-pointer"
                   >
@@ -8996,9 +8975,7 @@ export function StudentPortal({
                               Open Gmail HR Search ↗
                             </a>
                             <a
-                              ref={(el) => {
-                                if (el) el.setAttribute("href", gmailSyncBookmarkletUrl);
-                              }}
+                              ref={setGmailBookmarkletHref}
                               onClick={(e) => {
                                 e.preventDefault();
                                 notify(
@@ -9516,10 +9493,11 @@ export function StudentPortal({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    navigator.clipboard.writeText(
-                                      `Subject: ${aiReplyDraft.subject}\n\n${aiReplyDraft.body}`
+                                    void copyToClipboard(
+                                      `Subject: ${aiReplyDraft.subject}\n\n${aiReplyDraft.body}`,
+                                      "Copied AI Smart Reply to clipboard!",
+                                      "success"
                                     );
-                                    notify("Copied AI Smart Reply to clipboard!", "success");
                                   }}
                                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white hover:bg-black/5 border border-black/15 text-xs font-semibold text-[#1d1d1f] cursor-pointer"
                                 >
@@ -9554,7 +9532,6 @@ export function StudentPortal({
               onSubscriptionChanged={() => {
                 setQuotaUpgradeBanner(null);
                 void loadData();
-                void backupVaultToBrowser();
               }}
               onOpenJobsTab={() => setActiveTab("jobs")}
             />
@@ -9603,7 +9580,7 @@ export function StudentPortal({
                         ? `${trimmedYears} (${personaForm.current_designation.trim()})`
                         : trimmedYears
                       : formState.experience_level || profile.experience_level;
-                const trimmedSmtpPass = (formState.smtp_pass || "").trim();
+                const trimmedSmtpPass = (formState.smtp_pass || "").replace(/[\s-]+/g, "").trim();
                 const trimmedSmtpUser = (formState.smtp_user || "").trim();
                 const trimmedSmtpHost = (formState.smtp_host || "").trim() || "smtp.gmail.com";
                 const normalizedSmtpPort =
@@ -9643,10 +9620,15 @@ export function StudentPortal({
                     );
                     if (testRes && testRes.ok) {
                       setFormState((s) => ({ ...s, smtp_pass: "" }));
-                      await onRefreshSession();
-                      await loadData(true);
-                      void backupVaultToBrowser();
+                      await Promise.all([onRefreshSession(), loadData(true)]);
                       notify("✅ Gmail App Password saved & verified!", "success");
+                    } else {
+                      const testErr = testRes ? await testRes.json().catch(() => ({})) : {};
+                      notify(
+                        testErr?.error ||
+                          "Settings saved, but Gmail App Password verification failed. Please double-check your App Password.",
+                        "error"
+                      );
                     }
                   }
                 });
@@ -10302,8 +10284,11 @@ export function StudentPortal({
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard.writeText(`Subject: ${emailSubject}\n\n${emailBody}`);
-                  notify("Copied HR outreach email!", "success");
+                  void copyToClipboard(
+                    `Subject: ${emailSubject}\n\n${emailBody}`,
+                    "Copied HR outreach email!",
+                    "success"
+                  );
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-black/15 text-xs font-semibold text-[#1d1d1f] cursor-pointer"
               >
@@ -10768,7 +10753,7 @@ export function StudentPortal({
                   profile tab, then paste (<code>Ctrl+V</code>) below:
                 </p>
                 <a
-                  href={`javascript:(function(){var h1=document.querySelector('h1');var name=h1?h1.innerText.trim():'';var hlEl=document.querySelector('.text-body-medium.break-words');var headline=hlEl?hlEl.innerText.trim():'';var txt=(document.querySelector('main')||document.body).innerText.slice(0,14000);var payload=btoa(unescape(encodeURIComponent(JSON.stringify({publicUrl:location.href.split('?')[0],rawText:txt,livePayload:{fullName:name,headline:headline}}))));navigator.clipboard.writeText(txt).catch(function(){});window.open('${typeof window !== "undefined" ? window.location.origin : "http://localhost:3000"}/?linkedin_sync='+encodeURIComponent(payload),'_blank');})();`}
+                  ref={setLinkedInBookmarkletHref}
                   onClick={(e) => {
                     e.preventDefault();
                     notify(
@@ -10913,8 +10898,11 @@ export function StudentPortal({
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard.writeText(previewApp.cover_letter);
-                    notify("Copied cover letter to clipboard!", "success");
+                    void copyToClipboard(
+                      previewApp.cover_letter,
+                      "Copied cover letter to clipboard!",
+                      "success"
+                    );
                   }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full btn-indigo text-xs font-bold cursor-pointer"
                 >
