@@ -23,13 +23,19 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Student access required" }, { status: 403 });
   }
 
+  let body: {
+    contactId?: number;
+    contactIds?: number[];
+    customSubject?: string;
+    customBody?: string;
+  };
   try {
-    const body = (await request.json()) as {
-      contactId?: number;
-      contactIds?: number[];
-      customSubject?: string;
-      customBody?: string;
-    };
+    body = (await request.json()) as typeof body;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+  }
+
+  try {
 
     let contactIds: number[] = [];
     if (Array.isArray(body.contactIds) && body.contactIds.length > 0) {
@@ -74,9 +80,23 @@ export async function POST(request: Request) {
       );
     }
 
+    const db = getDb();
     const smtpReady = Boolean(profile.smtp_verified && profile.smtp_user && profile.smtp_pass);
     const oauthReady = Boolean(profile.google_gmail_connected);
     if (!smtpReady && !oauthReady) {
+      if (profile.has_smtp_pass && !profile.smtp_pass) {
+        db.prepare("UPDATE student_profiles SET smtp_verified = 0 WHERE user_id = ?").run(user.id);
+        return NextResponse.json(
+          {
+            ok: false,
+            code: "EMAIL_NOT_CONNECTED",
+            requiresGmailConnect: true,
+            error:
+              "Your saved Gmail App Password could not be decrypted. Please re-enter and verify your 16-char Gmail App Password in Settings.",
+          },
+          { status: 400 }
+        );
+      }
       return NextResponse.json(
         {
           ok: false,
@@ -111,10 +131,10 @@ export async function POST(request: Request) {
       ? contactIds
       : contactIds.slice(0, Math.max(0, Number(quota.allowedCount || 0)));
 
-    const db = getDb();
     const resolvedName = profile.linkedin_profile?.fullName?.trim() || profile.full_name;
 
     let sentCount = 0;
+    let notFoundCount = 0;
     let lastMode = "";
     let lastInfo = "";
     const failures: Array<{
@@ -133,6 +153,7 @@ export async function POST(request: Request) {
       const cid = permittedIds[idx];
       const row = db.prepare("SELECT * FROM hr_contacts WHERE id = ?").get(cid);
       if (!row) {
+        notFoundCount++;
         if (permittedIds.length === 1) {
           return NextResponse.json({ error: "HR contact not found" }, { status: 404 });
         }
@@ -272,6 +293,18 @@ export async function POST(request: Request) {
     }
 
     if (sentCount === 0) {
+      if (failures.length === 0 && notFoundCount > 0) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: "NOT_FOUND",
+            error: "No matching HR contacts found.",
+            sentCount: 0,
+            failures,
+          },
+          { status: 404 }
+        );
+      }
       const primaryError = failures[0]?.error || "Failed to send HR email.";
       return NextResponse.json(
         {

@@ -96,7 +96,8 @@ function readPersonaFieldsFromDb(db: ReturnType<typeof getDb>, userId: number) {
 }
 
 export async function GET() {
-  const user = await getCurrentUser();
+  try {
+    const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -145,6 +146,10 @@ export async function GET() {
     certifications: generated.certifications,
     sources_used: generated.sourcesUsed,
   });
+  } catch (err) {
+    console.error("[API /api/student/profile GET] Error:", err);
+    return NextResponse.json({ error: "Failed to load student profile" }, { status: 500 });
+  }
 }
 
 export async function PATCH(request: Request) {
@@ -353,7 +358,13 @@ export async function PATCH(request: Request) {
       const rawSmtpUser = asOptionalString(body.smtp_user);
       const normalizedSmtpUser = rawSmtpUser !== null ? rawSmtpUser.trim() : null;
       const rawSmtpPass = asOptionalString(body.smtp_pass);
-      const normalizedSmtpPass = rawSmtpPass !== null ? rawSmtpPass.trim() : null;
+      const effectiveHostForPass = (normalizedSmtpHost ?? prevHost).toLowerCase();
+      const normalizedSmtpPass =
+        rawSmtpPass !== null
+          ? effectiveHostForPass.includes("gmail")
+            ? rawSmtpPass.replace(/[\s-]+/g, "")
+            : rawSmtpPass.trim()
+          : null;
 
       const smtpHostChanged =
         normalizedSmtpHost !== null && normalizedSmtpHost !== prevHost;

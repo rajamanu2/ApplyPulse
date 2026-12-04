@@ -88,7 +88,6 @@ export async function GET(request: Request) {
              google_token_expires_at = ?,
              google_gmail_connected = 1,
              smtp_user = CASE WHEN smtp_user = '' THEN ? ELSE smtp_user END,
-             smtp_verified = 1,
              updated_at = datetime('now')
          WHERE user_id = ?`
       ).run(
@@ -139,7 +138,6 @@ export async function GET(request: Request) {
                google_token_expires_at = ?,
                google_gmail_connected = 1,
                smtp_user = CASE WHEN smtp_user = '' THEN ? ELSE smtp_user END,
-               smtp_verified = 1,
                updated_at = datetime('now')
            WHERE user_id = ?`
         ).run(
@@ -199,7 +197,7 @@ export async function GET(request: Request) {
         tokenExpiresAt,
         hasGmailScope ? 1 : 0,
         hasGmailScope ? normalizedEmail : "",
-        hasGmailScope ? 1 : 0
+        0
       );
 
       if (track === "student_passout") {

@@ -31,6 +31,7 @@ export interface SendHrEmailResult {
   mode: "student_smtp" | "global_smtp" | "live_gmail_oauth" | "queued_no_smtp" | "attachment_missing";
   messageId: string;
   info: string;
+  smtpAuthFailed?: boolean;
 }
 
 export function resolveSmtpConfig(
@@ -185,16 +186,10 @@ export async function sendHrEmail(input: SendHrEmailInput): Promise<SendHrEmailR
   const safeReplyTo = input.replyTo ? sanitizeSingleEmail(input.replyTo) || undefined : undefined;
   const safeStudentName = sanitizeDisplayName(input.studentName || "");
 
-  // 2. Transport priority: valid studentSmtp -> googleOAuthUserId -> optional global_smtp
-  const { config, source } = resolveSmtpConfig(
-    input.studentSmtp,
-    input.allowGlobalFallback === true
-  );
-
-  if (source !== "student_smtp" && input.googleOAuthUserId) {
+  async function tryGoogleOAuthFallback(): Promise<SendHrEmailResult> {
     try {
       const { sendEmailViaGmailRestApi } = await import("./google-oauth");
-      const res = await sendEmailViaGmailRestApi(input.googleOAuthUserId, {
+      const res = await sendEmailViaGmailRestApi(input.googleOAuthUserId!, {
         to: safeTo,
         subject: safeSubject,
         body: input.body,
@@ -230,6 +225,16 @@ export async function sendHrEmail(input: SendHrEmailInput): Promise<SendHrEmailR
     }
   }
 
+  // 2. Transport priority: valid studentSmtp -> googleOAuthUserId -> optional global_smtp
+  const { config, source } = resolveSmtpConfig(
+    input.studentSmtp,
+    input.allowGlobalFallback === true
+  );
+
+  if (source !== "student_smtp" && input.googleOAuthUserId) {
+    return tryGoogleOAuthFallback();
+  }
+
   if (!config || source === "none") {
     return {
       success: false,
@@ -250,7 +255,7 @@ export async function sendHrEmail(input: SendHrEmailInput): Promise<SendHrEmailR
   }
 
   const normalizedPass = config.host.includes("gmail")
-    ? config.pass.replace(/\s+/g, "")
+    ? config.pass.replace(/[\s-]+/g, "")
     : config.pass.trim();
 
   const attachments: {
@@ -313,6 +318,14 @@ export async function sendHrEmail(input: SendHrEmailInput): Promise<SendHrEmailR
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "SMTP authentication error";
+    const isSmtpAuthError =
+      /535|5\.7\.8|BadCredentials|Invalid login|Username and Password not accepted|EAUTH/i.test(
+        msg
+      );
+    if (source === "student_smtp" && isSmtpAuthError && input.googleOAuthUserId) {
+      const oauthRes = await tryGoogleOAuthFallback();
+      return { ...oauthRes, smtpAuthFailed: true };
+    }
     const hint = /ETIMEDOUT|ECONNREFUSED/i.test(msg)
       ? "Your current Wi-Fi/ISP is blocking SMTP ports 587 & 465. Try switching Wi-Fi/mobile hotspot or deploying to Render/VPS."
       : "Check your Gmail App Password in Resume & Email settings.";
@@ -321,6 +334,7 @@ export async function sendHrEmail(input: SendHrEmailInput): Promise<SendHrEmailR
       mode: "queued_no_smtp",
       messageId: `err-${Date.now()}`,
       info: `Email delivery failed: ${msg}. ${hint}`,
+      smtpAuthFailed: source === "student_smtp" && isSmtpAuthError,
     };
   }
 }

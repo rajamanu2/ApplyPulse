@@ -21,6 +21,13 @@ export async function POST() {
       return NextResponse.json({ error: "Profile not found" }, { status: 404 });
     }
 
+    if (!profile.smtp_user || !profile.smtp_pass) {
+      return NextResponse.json(
+        { error: "Please enter your Gmail address and 16-character Google App Password before testing SMTP." },
+        { status: 400 }
+      );
+    }
+
     const resumeRes = resolveRequiredResumeAttachment(user.id, profile, user);
 
     const sampleRole = profile.target_roles?.[0] || profile.current_designation || "Software Engineer";
@@ -47,15 +54,17 @@ export async function POST() {
         user: profile.smtp_user,
         pass: profile.smtp_pass,
       },
-      googleOAuthUserId: profile.google_gmail_connected ? user.id : undefined,
       requireAttachment: false,
     });
 
+    const db = getDb();
     if (!res.success) {
+      if (res.smtpAuthFailed) {
+        db.prepare("UPDATE student_profiles SET smtp_verified = 0 WHERE user_id = ?").run(user.id);
+      }
       return NextResponse.json({ error: res.info }, { status: 400 });
     }
 
-    const db = getDb();
     db.prepare("UPDATE student_profiles SET smtp_verified = 1 WHERE user_id = ?").run(user.id);
     await saveServerlessStateOverlay(user.id);
 
