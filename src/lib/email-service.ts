@@ -42,16 +42,28 @@ export function resolveSmtpConfig(
   source: "student_smtp" | "global_smtp" | "none";
 } {
   if (studentSmtp?.host && studentSmtp?.user && studentSmtp?.pass) {
-    return {
-      source: "student_smtp",
-      config: {
-        host: studentSmtp.host,
-        port: Number(studentSmtp.port || 587),
-        user: studentSmtp.user,
-        pass: studentSmtp.pass,
-        fromName: studentSmtp.fromName,
-      },
-    };
+    const isGmail =
+      studentSmtp.host.toLowerCase().includes("gmail") ||
+      studentSmtp.user.toLowerCase().endsWith("@gmail.com") ||
+      studentSmtp.user.toLowerCase().endsWith("@googlemail.com");
+    const rawPass = String(studentSmtp.pass);
+    const normalizedPass = /^[•*\s]+$/.test(rawPass)
+      ? ""
+      : isGmail
+        ? rawPass.replace(/[\s-]+/g, "")
+        : rawPass.trim();
+    if (normalizedPass) {
+      return {
+        source: "student_smtp",
+        config: {
+          host: studentSmtp.host,
+          port: Number(studentSmtp.port || 587),
+          user: studentSmtp.user.trim(),
+          pass: normalizedPass,
+          fromName: studentSmtp.fromName,
+        },
+      };
+    }
   }
 
   if (

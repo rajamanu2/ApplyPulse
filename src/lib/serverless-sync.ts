@@ -921,10 +921,10 @@ export function applyServerlessStateOverlay(
                WHEN ? != '' AND (resume_text = '' OR resume_filename != ? OR length(resume_text) < length(?)) THEN ?
                ELSE resume_text
              END,
-             smtp_host = CASE WHEN ? != '' THEN ? ELSE smtp_host END,
-             smtp_port = CASE WHEN ? > 0 THEN ? ELSE smtp_port END,
-             smtp_user = CASE WHEN ? != '' THEN ? ELSE smtp_user END,
-             smtp_pass = CASE WHEN ? != '' THEN ? ELSE smtp_pass END,
+             smtp_host = CASE WHEN smtp_host = '' AND ? != '' THEN ? ELSE smtp_host END,
+             smtp_port = CASE WHEN smtp_port = 0 AND ? > 0 THEN ? ELSE smtp_port END,
+             smtp_user = CASE WHEN smtp_user = '' AND ? != '' THEN ? ELSE smtp_user END,
+             smtp_pass = CASE WHEN smtp_pass = '' AND ? != '' THEN ? ELSE smtp_pass END,
              smtp_verified = MAX(smtp_verified, ?),
              plan_tier = ?,
              linkedin_synced_at = CASE WHEN ? != '' THEN ? ELSE linkedin_synced_at END,

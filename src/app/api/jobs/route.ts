@@ -49,7 +49,7 @@ export async function GET(request: Request) {
     }
   }
 
-  const rows = db.prepare("SELECT * FROM jobs ORDER BY id DESC LIMIT 1800").all();
+  const rows = db.prepare("SELECT * FROM jobs ORDER BY id DESC LIMIT 3000").all();
   let jobs = rows.map((r) => {
     const jobObj = {
       id: Number(r.id),

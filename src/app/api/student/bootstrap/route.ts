@@ -223,7 +223,7 @@ export async function GET() {
   }));
 
   // 2. Jobs (scored & sorted identically to /api/jobs)
-  const jobRows = db.prepare("SELECT * FROM jobs ORDER BY id DESC LIMIT 1800").all();
+  const jobRows = db.prepare("SELECT * FROM jobs ORDER BY id DESC LIMIT 3000").all();
   const jobs = jobRows
     .map((r) => {
       const jobObj = {

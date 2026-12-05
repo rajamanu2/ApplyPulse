@@ -358,6 +358,8 @@ export async function PATCH(request: Request) {
       const rawSmtpUser = asOptionalString(body.smtp_user);
       const normalizedSmtpUser = rawSmtpUser !== null ? rawSmtpUser.trim() : null;
       const rawSmtpPass = asOptionalString(body.smtp_pass);
+      const isMaskedSmtpPlaceholder =
+        rawSmtpPass !== null && /^[•*\s]+$/.test(rawSmtpPass);
       const effectiveHostForPass = (normalizedSmtpHost ?? prevHost).toLowerCase();
       const effectiveUserForPass = (normalizedSmtpUser ?? prevUser).toLowerCase();
       const isGmailSmtp =
@@ -365,7 +367,7 @@ export async function PATCH(request: Request) {
         effectiveUserForPass.endsWith("@gmail.com") ||
         effectiveUserForPass.endsWith("@googlemail.com");
       const normalizedSmtpPass =
-        rawSmtpPass !== null
+        rawSmtpPass !== null && !isMaskedSmtpPlaceholder
           ? isGmailSmtp
             ? rawSmtpPass.replace(/[\s-]+/g, "")
             : rawSmtpPass.trim()

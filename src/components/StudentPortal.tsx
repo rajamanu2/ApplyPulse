@@ -5052,7 +5052,11 @@ export function StudentPortal({
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {(!hasUploadedResume || !emailReady) && (
+                {(!hasUploadedResume ||
+                  !emailReady ||
+                  /535|badcredentials|invalid login|app password|smtp|gmail/i.test(
+                    autopilotError
+                  )) && (
                   <button
                     type="button"
                     onClick={() => setActiveTab("settings")}
@@ -7327,23 +7331,38 @@ export function StudentPortal({
                 <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-black/5 min-w-0">
                   {(() => {
                     const pq = platformSearch.trim().toLowerCase();
+                    const sourceCountsMap = new Map<string, number>();
+                    for (const j of jobs) {
+                      sourceCountsMap.set(j.source, (sourceCountsMap.get(j.source) || 0) + 1);
+                    }
                     const categoryFiltered =
                       jobCategoryTab === "all"
                         ? JOB_PLATFORMS
                         : JOB_PLATFORMS.filter((p) => p.category === jobCategoryTab);
-                    const matchingPlatforms = pq
-                      ? categoryFiltered.filter(
-                          (p) =>
-                            p.label.toLowerCase().includes(pq) ||
-                            p.id.toLowerCase().includes(pq) ||
-                            p.category.toLowerCase().includes(pq)
-                        )
-                      : categoryFiltered;
-                    const shouldCollapse =
-                      jobCategoryTab === "all" && !pq && !showAllPlatformPills;
-                    let visiblePlatforms = shouldCollapse
-                      ? matchingPlatforms.slice(0, 24)
-                      : matchingPlatforms;
+                    const matchingPlatforms = (
+                      pq
+                        ? categoryFiltered.filter(
+                            (p) =>
+                              p.label.toLowerCase().includes(pq) ||
+                              p.id.toLowerCase().includes(pq) ||
+                              p.category.toLowerCase().includes(pq)
+                          )
+                        : categoryFiltered
+                    )
+                      .slice()
+                      .sort(
+                        (a, b) =>
+                          (sourceCountsMap.get(b.id) || 0) - (sourceCountsMap.get(a.id) || 0)
+                      );
+                    const activePlatforms = matchingPlatforms.filter(
+                      (p) => (sourceCountsMap.get(p.id) || 0) > 0 || p.id === jobSource
+                    );
+                    const hiddenZeroCount = Math.max(
+                      0,
+                      matchingPlatforms.length - activePlatforms.length
+                    );
+                    const shouldCollapse = !pq && !showAllPlatformPills && activePlatforms.length > 0;
+                    let visiblePlatforms = shouldCollapse ? activePlatforms : matchingPlatforms;
                     if (
                       shouldCollapse &&
                       jobSource !== "all" &&
@@ -7373,14 +7392,14 @@ export function StudentPortal({
                           }`}
                         >
                           {jobCategoryTab === "all"
-                            ? `All ${JOB_PLATFORMS.length} Websites`
+                            ? `All Live Sources (${activePlatforms.length})`
                             : "All in Category"}{" "}
                           <span className={jobSource === "all" ? "text-white/80" : "text-[#6e6e73]"}>
                             ({allCatCount})
                           </span>
                         </button>
                         {visiblePlatforms.map((platform) => {
-                          const count = jobs.filter((j) => j.source === platform.id).length;
+                          const count = sourceCountsMap.get(platform.id) || 0;
                           const isActive = jobSource === platform.id;
                           return (
                             <button
@@ -7409,15 +7428,15 @@ export function StudentPortal({
                             No website matches &ldquo;{platformSearch}&rdquo; in this tab.
                           </span>
                         )}
-                        {jobCategoryTab === "all" && !pq && matchingPlatforms.length > 24 && (
+                        {!pq && hiddenZeroCount > 0 && (
                           <button
                             type="button"
                             onClick={() => setShowAllPlatformPills((v) => !v)}
                             className="px-3 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold transition cursor-pointer"
                           >
                             {showAllPlatformPills
-                              ? "Show Fewer"
-                              : `+ Show All ${JOB_PLATFORMS.length} Websites`}
+                              ? "Hide (0) Portals"
+                              : `+ Show ${hiddenZeroCount} Direct Career Portals`}
                           </button>
                         )}
                       </>

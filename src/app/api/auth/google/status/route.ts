@@ -19,11 +19,15 @@ export async function GET(request: Request) {
     requestOrigin
   ).replace(/\/+$/, "");
 
+  const localOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(requestOrigin)
+    ? requestOrigin
+    : "http://localhost:3000";
+
   return NextResponse.json({
     ok: true,
     configured,
     callbackUrl,
-    callbackUrlLocal: `${requestOrigin}/api/auth/google/callback`,
+    callbackUrlLocal: `${localOrigin}/api/auth/google/callback`,
     callbackUrlProd: `${appOrigin}/api/auth/google/callback`,
   });
 }

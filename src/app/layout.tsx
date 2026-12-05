@@ -31,6 +31,9 @@ export const metadata: Metadata = {
     "Auto apply for jobs on LinkedIn, Naukri, Indeed, Workday, Greenhouse & 125+ portals with AI. Includes Free 5-Pillar ATS Resume Checker, Harvard PDF builder, direct HR email outreach, Gmail interview tracking & AI mock interviews. ₹0 for students.",
   keywords: [
     "auto apply for jobs",
+    "auto job apply",
+    "job ai",
+    "ai job",
     "AI job application tool",
     "auto apply jobs India",
     "auto apply LinkedIn",
@@ -41,6 +44,7 @@ export const metadata: Metadata = {
     "Simplify Copilot alternative",
     "AI career copilot",
     "ApplyPulse",
+    "applypulse.in",
   ],
   authors: [{ name: "MAPA Softec", url: "https://mapasoftec.com" }],
   creator: "MAPA Softec",
