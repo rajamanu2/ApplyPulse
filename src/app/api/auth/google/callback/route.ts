@@ -6,6 +6,7 @@ import { getDb } from "@/lib/db";
 import { setSessionCookie, getCurrentUser } from "@/lib/auth";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 import { encryptSecret } from "@/lib/crypto";
+import { isEducationalEmail } from "@/lib/track-enforcement";
 import {
   exchangeGoogleCodeForTokens,
   fetchGoogleUserInfo,
@@ -181,17 +182,24 @@ export async function GET(request: Request) {
           : `${fullName} — ${defaultBranch} (Class of 2026)`;
       const planTier = track === "student_passout" ? "student_full_access" : "free_trial";
 
+      const eduVerified = track === "student_passout" && isEducationalEmail(normalizedEmail);
+      const studentVerificationStatus = eduVerified ? "verified" : "unverified";
+      const studentVerifiedVia = eduVerified ? "edu_email" : "";
+
       db.prepare(
         `INSERT INTO student_profiles
           (user_id, headline, candidate_track, plan_tier, onboarding_completed,
+           student_verification_status, student_verified_via,
            google_access_token, google_refresh_token, google_token_expires_at, google_gmail_connected,
            smtp_user, smtp_verified)
-         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         userId,
         headline,
         track,
         planTier,
+        studentVerificationStatus,
+        studentVerifiedVia,
         encAccessToken,
         encRefreshToken,
         tokenExpiresAt,

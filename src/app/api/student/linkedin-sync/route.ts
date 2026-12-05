@@ -7,6 +7,51 @@ import {
 } from "@/lib/linkedin-profile";
 import { getStudentProfileById } from "@/lib/job-engine";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
+import { getDb } from "@/lib/db";
+import { detectWorkingProfessionalSignals } from "@/lib/track-regulation";
+import {
+  downgradeToWorkingProfessional,
+  findExistingWorkProIdentityMatch,
+} from "@/lib/track-enforcement";
+
+function enforceLinkedInTrackGuard(
+  userId: number,
+  linkedinProfile: LinkedInProfileRecord
+) {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT candidate_track FROM student_profiles WHERE user_id = ? LIMIT 1")
+    .get(userId) as { candidate_track?: string } | undefined;
+  if (row?.candidate_track === "working_professional") return;
+
+  const experiences = Array.isArray(linkedinProfile.experience)
+    ? linkedinProfile.experience.map((exp) => ({
+        title: exp.title,
+        company: exp.company,
+        duration: exp.duration,
+        is_current: /present|current/i.test(String(exp.duration || "")),
+      }))
+    : [];
+
+  const signalResult = detectWorkingProfessionalSignals({
+    headline: linkedinProfile.headline,
+    linkedin_experiences: experiences,
+  });
+  const identityMatch = findExistingWorkProIdentityMatch(db, {
+    linkedinUrl: linkedinProfile.publicUrl,
+    excludeUserId: userId,
+  });
+
+  if (signalResult.isWorkingPro || identityMatch.matched) {
+    const reason = identityMatch.matched
+      ? `LinkedIn profile matched existing working professional (${identityMatch.reason})`
+      : `LinkedIn experience signals detected: ${signalResult.reasons.join(", ")}`;
+    downgradeToWorkingProfessional(db, userId, reason, {
+      type: "linkedin_sync_downgrade",
+      reason,
+    });
+  }
+}
 
 export async function GET() {
   try {
@@ -64,6 +109,7 @@ export async function POST(request: Request) {
         pdfBuffer,
         pdfFilename,
       });
+      enforceLinkedInTrackGuard(user.id, linkedinProfile);
       const profile = getStudentProfileById(user.id);
       await setSessionCookie(user.id, user.role);
       await saveServerlessStateOverlay(user.id);
@@ -81,6 +127,7 @@ export async function POST(request: Request) {
       pastedText: body.pastedText,
       livePayload: body.livePayload,
     });
+    enforceLinkedInTrackGuard(user.id, linkedinProfile);
     const profile = getStudentProfileById(user.id);
     await setSessionCookie(user.id, user.role);
     await saveServerlessStateOverlay(user.id);

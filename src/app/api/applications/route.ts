@@ -24,6 +24,8 @@ import { resolveRequiredResumeAttachment } from "@/lib/pdf-resume-builder";
 import { publishRealtimeEvent } from "@/lib/realtime-bus";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 import { checkQuotaForStudent } from "@/lib/subscriptions";
+import { classifyJobExperienceTier } from "@/lib/track-regulation";
+import { recordExperiencedRoleAttempt } from "@/lib/track-enforcement";
 
 function hasUploadedResumeForUser(db: ReturnType<typeof getDb>, userId: number): boolean {
   const row = db
@@ -264,6 +266,29 @@ export async function POST(request: Request) {
     };
 
     const match = scoreJobForStudent(job, profile);
+    if (profile.candidate_track === "student_passout") {
+      const tierInfo = classifyJobExperienceTier(job);
+      if (tierInfo.tier === "experienced_lateral") {
+        const { abuseFlagCount, downgraded } = recordExperiencedRoleAttempt(db, user.id, {
+          id: job.id,
+          title: job.title,
+          company: job.company,
+          reason: tierInfo.reason,
+        });
+        return NextResponse.json(
+          {
+            error: downgraded
+              ? "Repeated attempts to apply for experienced roles detected. Your account has been switched to the Working Professional track."
+              : `Student track is restricted to entry-level, intern, and fresher roles. "${job.title}" (${tierInfo.reason}) requires the Working Professional track.`,
+            code: "EXPERIENCED_ROLE_BLOCKED_FOR_STUDENT",
+            experienceTier: tierInfo.tier,
+            abuseFlagCount,
+            downgraded,
+          },
+          { status: 403 }
+        );
+      }
+    }
     const channel =
       job.source === "campus_drive"
         ? "campus_drive"

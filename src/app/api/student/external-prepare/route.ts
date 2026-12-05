@@ -4,6 +4,8 @@ import { getDb } from "@/lib/db";
 import { getStudentProfileById, safeJsonArray } from "@/lib/job-engine";
 import { generateTailoredCoverLetter } from "@/lib/cover-letter-engine";
 import { isSafeHttpUrlSync, validateSafeExternalUrl } from "@/lib/ssrf-guard";
+import { classifyJobExperienceTier } from "@/lib/track-regulation";
+import { recordExperiencedRoleAttempt } from "@/lib/track-enforcement";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -358,6 +360,34 @@ export async function POST(request: Request) {
         jobDescription = String(jobRow.description || "");
         jobTags = safeJsonArray(jobRow.tags_json);
         location = String(jobRow.location || "");
+      }
+    }
+
+    if (profile.candidate_track === "student_passout" && roleTitle) {
+      const tierInfo = classifyJobExperienceTier({
+        title: roleTitle,
+        description: jobDescription,
+        tags: jobTags,
+      });
+      if (tierInfo.tier === "experienced_lateral") {
+        const { abuseFlagCount, downgraded } = recordExperiencedRoleAttempt(db, user.id, {
+          id: Number(body.jobId || 0),
+          title: roleTitle,
+          company: company || "External Company",
+          reason: tierInfo.reason,
+        });
+        return NextResponse.json(
+          {
+            error: downgraded
+              ? "Repeated attempts to apply for experienced roles detected. Your account has been switched to the Working Professional track."
+              : `Student track is restricted to entry-level, intern, and fresher roles. "${roleTitle}" (${tierInfo.reason}) requires the Working Professional track.`,
+            code: "EXPERIENCED_ROLE_BLOCKED_FOR_STUDENT",
+            experienceTier: tierInfo.tier,
+            abuseFlagCount,
+            downgraded,
+          },
+          { status: 403 }
+        );
       }
     }
 

@@ -221,6 +221,13 @@ function initSchema(db: DatabaseSync) {
       current_designation TEXT DEFAULT '',
       current_ctc TEXT DEFAULT '',
       notice_period TEXT DEFAULT 'Immediate / 30 Days',
+      student_verification_status TEXT DEFAULT 'unverified',
+      student_verified_via TEXT DEFAULT '',
+      track_locked INTEGER DEFAULT 0,
+      track_locked_reason TEXT DEFAULT '',
+      abuse_flag_count INTEGER DEFAULT 0,
+      abuse_flags_json TEXT DEFAULT '[]',
+      resume_hash TEXT DEFAULT '',
       google_access_token TEXT DEFAULT '',
       google_refresh_token TEXT DEFAULT '',
       google_token_expires_at INTEGER DEFAULT 0,
@@ -470,6 +477,13 @@ function runMigrations(db: DatabaseSync) {
   safeAlter("ALTER TABLE student_profiles ADD COLUMN google_refresh_token TEXT DEFAULT ''");
   safeAlter("ALTER TABLE student_profiles ADD COLUMN google_token_expires_at INTEGER DEFAULT 0");
   safeAlter("ALTER TABLE student_profiles ADD COLUMN google_gmail_connected INTEGER DEFAULT 0");
+  safeAlter("ALTER TABLE student_profiles ADD COLUMN student_verification_status TEXT DEFAULT 'unverified'");
+  safeAlter("ALTER TABLE student_profiles ADD COLUMN student_verified_via TEXT DEFAULT ''");
+  safeAlter("ALTER TABLE student_profiles ADD COLUMN track_locked INTEGER DEFAULT 0");
+  safeAlter("ALTER TABLE student_profiles ADD COLUMN track_locked_reason TEXT DEFAULT ''");
+  safeAlter("ALTER TABLE student_profiles ADD COLUMN abuse_flag_count INTEGER DEFAULT 0");
+  safeAlter("ALTER TABLE student_profiles ADD COLUMN abuse_flags_json TEXT DEFAULT '[]'");
+  safeAlter("ALTER TABLE student_profiles ADD COLUMN resume_hash TEXT DEFAULT ''");
   safeAlter("ALTER TABLE users ADD COLUMN google_sub TEXT DEFAULT ''");
   safeAlter("ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT ''");
 

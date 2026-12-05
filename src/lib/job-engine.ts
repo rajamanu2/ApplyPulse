@@ -5,6 +5,7 @@ import { ensureLinkedInProfileSync, LinkedInProfileRecord } from "./linkedin-pro
 import { getPlatformLabel, JOB_PLATFORMS } from "./job-platforms";
 import { publishRealtimeEvent } from "./realtime-bus";
 import { checkQuotaForStudent, getUserSubscription } from "./subscriptions";
+import { classifyJobExperienceTier } from "./track-regulation";
 import {
   extractRelevantTechForTarget,
   generateTailoredCoverLetter,
@@ -2539,7 +2540,9 @@ export async function runAutoApplyWorkflow(
           (j) =>
             !existingAppliedJobIds.has(j.id) &&
             !existingOpenedJobIds.has(j.id) &&
-            Boolean(j.resolvedEmail)
+            Boolean(j.resolvedEmail) &&
+            (profile.candidate_track !== "student_passout" ||
+              classifyJobExperienceTier(j).tier === "entry_student")
         )
         .map((job) => ({ job, ...scoreJobForStudent(job, profile) }))
         .sort((a, b) => b.score - a.score)
@@ -2653,7 +2656,9 @@ export async function runAutoApplyWorkflow(
             !existingQueuedJobIds.has(j.id) &&
             !existingOpenedJobIds.has(j.id) &&
             j.apply_url &&
-            /^https?:\/\//i.test(j.apply_url)
+            /^https?:\/\//i.test(j.apply_url) &&
+            (profile.candidate_track !== "student_passout" ||
+              classifyJobExperienceTier(j).tier === "entry_student")
         )
         .map((job) => ({ job, ...scoreJobForStudent(job, profile) }))
         .sort((a, b) => b.score - a.score)

@@ -200,12 +200,18 @@ export async function GET(request: Request) {
       current_company: string;
       current_designation: string;
       cgpa: string;
+      student_verification_status: string;
+      track_locked: boolean;
+      track_locked_reason: string;
+      abuse_flag_count: number;
+      abuse_flags_json: string;
     }
   >();
   try {
     const profRows = db
       .prepare(
-        `SELECT user_id, candidate_track, experience_level, years_of_experience, current_company, current_designation, cgpa
+        `SELECT user_id, candidate_track, experience_level, years_of_experience, current_company, current_designation, cgpa,
+                student_verification_status, track_locked, track_locked_reason, abuse_flag_count, abuse_flags_json
          FROM student_profiles`
       )
       .all() as Record<string, unknown>[];
@@ -228,6 +234,11 @@ export async function GET(request: Request) {
         current_company: String(pr.current_company || ""),
         current_designation: String(pr.current_designation || ""),
         cgpa: String(pr.cgpa || ""),
+        student_verification_status: String(pr.student_verification_status || "unverified"),
+        track_locked: Boolean(pr.track_locked),
+        track_locked_reason: String(pr.track_locked_reason || ""),
+        abuse_flag_count: Number(pr.abuse_flag_count || 0),
+        abuse_flags_json: String(pr.abuse_flags_json || "[]"),
       });
     }
   } catch {
@@ -388,6 +399,11 @@ export async function GET(request: Request) {
         current_company: personaMeta?.current_company || "",
         current_designation: personaMeta?.current_designation || "",
         cgpa: personaMeta?.cgpa || "",
+        student_verification_status: personaMeta?.student_verification_status || "unverified",
+        track_locked: Boolean(personaMeta?.track_locked),
+        track_locked_reason: personaMeta?.track_locked_reason || "",
+        abuse_flag_count: personaMeta?.abuse_flag_count || 0,
+        abuse_flags_json: personaMeta?.abuse_flags_json || "[]",
         plan_id: resolvedPlanId,
         plan_expires_at: subByUser.get(sid)?.expires_at || "",
         interview_highest_level: ivProg?.highest_unlocked_level || 1,

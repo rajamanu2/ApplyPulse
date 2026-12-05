@@ -18,7 +18,8 @@ export type RealtimeEventType =
   | "scheduler_tick"
   | "interview_stage_completed"
   | "persona_updated"
-  | "call_session_updated";
+  | "call_session_updated"
+  | "track_downgraded";
 
 export interface RealtimePayload {
   id?: string;

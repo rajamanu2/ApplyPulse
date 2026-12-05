@@ -409,6 +409,8 @@ export class PortalTestRuntime {
       password: string;
       full_name: string;
       candidate_track?: "student_passout" | "working_professional";
+      phone?: string;
+      linkedin_url?: string;
       center?: string;
       college_branch?: string;
       graduation_year?: string;

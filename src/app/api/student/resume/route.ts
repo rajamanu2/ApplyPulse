@@ -14,7 +14,14 @@ import {
 import { getStudentProfileById } from "@/lib/job-engine";
 import { syncLinkedInProfileForStudent } from "@/lib/linkedin-profile";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
-import { hasWorkingProfessionalSignals } from "@/lib/track-regulation";
+import {
+  computeResumeHash,
+  detectWorkingProfessionalSignals,
+} from "@/lib/track-regulation";
+import {
+  downgradeToWorkingProfessional,
+  findExistingWorkProIdentityMatch,
+} from "@/lib/track-enforcement";
 
 export const maxDuration = 60;
 
@@ -135,15 +142,21 @@ export async function POST(request: Request) {
     const yearsNumeric = structured.totalYearsExperience
       ? parseFloat(structured.totalYearsExperience) || 0
       : 0;
+    const resumeHash = computeResumeHash(extractedText);
+    const signalResult = detectWorkingProfessionalSignals({
+      years_of_experience: structured.totalYearsExperience,
+      current_company: structured.currentCompany,
+      current_designation: structured.currentDesignation,
+      headline: structured.headline,
+      resume_text: extractedText,
+      graduation_year: existing?.graduation_year,
+    });
+    const identityMatch = findExistingWorkProIdentityMatch(db, {
+      resumeHash,
+      excludeUserId: user.id,
+    });
     const isExperiencedResume =
-      yearsNumeric >= 2 ||
-      hasWorkingProfessionalSignals({
-        years_of_experience: structured.totalYearsExperience,
-        current_company: structured.currentCompany,
-        current_designation: structured.currentDesignation,
-        headline: structured.headline,
-        resume_text: extractedText,
-      });
+      yearsNumeric >= 2 || signalResult.isWorkingPro || identityMatch.matched;
     const nextTrack: "student_passout" | "working_professional" =
       existing?.candidate_track === "working_professional" || isExperiencedResume
         ? "working_professional"
@@ -186,6 +199,7 @@ export async function POST(request: Request) {
            resume_filename = ?,
            resume_path = ?,
            resume_text = ?,
+           resume_hash = ?,
            skills_json = ?,
            target_roles_json = ?,
            linkedin_profile_json = '{}',
@@ -204,10 +218,24 @@ export async function POST(request: Request) {
       file.name,
       savedPath,
       extractedText.slice(0, 20000),
+      resumeHash,
       JSON.stringify(nextSkills),
       JSON.stringify(nextRoles),
       user.id
     );
+
+    if (
+      existing?.candidate_track !== "working_professional" &&
+      nextTrack === "working_professional"
+    ) {
+      const reason = identityMatch.matched
+        ? `Resume matched existing working professional (${identityMatch.reason})`
+        : `Resume experience signals detected: ${signalResult.reasons.join(", ") || "2+ yrs experience"}`;
+      downgradeToWorkingProfessional(db, user.id, reason, {
+        type: "resume_upload_downgrade",
+        reason,
+      });
+    }
 
     // Persist binary resume_blob in SQLite so serverless/container environments serve exact uploaded bytes
     try {

@@ -5,7 +5,11 @@ import { setSessionCookie } from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { saveServerlessStateOverlay } from "@/lib/serverless-sync";
 import { extractSkillsFromText } from "@/lib/resume-parser";
-import { hasWorkingProfessionalSignals } from "@/lib/track-regulation";
+import { detectWorkingProfessionalSignals } from "@/lib/track-regulation";
+import {
+  findExistingWorkProIdentityMatch,
+  isEducationalEmail,
+} from "@/lib/track-enforcement";
 
 function formatGradLabelForHeadline(raw: string): string {
   const trimmed = (raw || "").trim();
@@ -62,6 +66,13 @@ function ensurePersonaColumnsForRegister(db: ReturnType<typeof getDb>) {
     "ALTER TABLE student_profiles ADD COLUMN current_ctc TEXT DEFAULT ''",
     "ALTER TABLE student_profiles ADD COLUMN notice_period TEXT DEFAULT 'Immediate / 30 Days'",
     "ALTER TABLE student_profiles ADD COLUMN plan_tier TEXT DEFAULT 'student_full_access'",
+    "ALTER TABLE student_profiles ADD COLUMN student_verification_status TEXT DEFAULT 'unverified'",
+    "ALTER TABLE student_profiles ADD COLUMN student_verified_via TEXT DEFAULT ''",
+    "ALTER TABLE student_profiles ADD COLUMN track_locked INTEGER DEFAULT 0",
+    "ALTER TABLE student_profiles ADD COLUMN track_locked_reason TEXT DEFAULT ''",
+    "ALTER TABLE student_profiles ADD COLUMN abuse_flag_count INTEGER DEFAULT 0",
+    "ALTER TABLE student_profiles ADD COLUMN abuse_flags_json TEXT DEFAULT '[]'",
+    "ALTER TABLE student_profiles ADD COLUMN resume_hash TEXT DEFAULT ''",
   ];
   for (const sql of migrations) {
     try {
@@ -152,16 +163,39 @@ export async function POST(request: Request) {
       );
     }
 
+    const signalResult = detectWorkingProfessionalSignals({
+      years_of_experience: body.years_of_experience,
+      current_company: body.current_company,
+      current_designation: body.current_designation,
+      current_ctc: body.current_ctc,
+      graduation_year: body.graduation_year,
+    });
+    const identityMatch = findExistingWorkProIdentityMatch(db, {
+      phone: body.phone,
+      linkedinUrl: body.linkedin_url,
+    });
+    const forcedWorkPro =
+      body.candidate_track !== "working_professional" &&
+      (signalResult.isWorkingPro || identityMatch.matched);
+    const forcedReason = signalResult.isWorkingPro
+      ? `Signup signals detected: ${signalResult.reasons.join(", ")}`
+      : identityMatch.matched
+        ? `Identity matched existing working professional (${identityMatch.reason})`
+        : "";
+
     const candidateTrack: "student_passout" | "working_professional" =
-      body.candidate_track === "working_professional" ||
-      hasWorkingProfessionalSignals({
-        years_of_experience: body.years_of_experience,
-        current_company: body.current_company,
-        current_designation: body.current_designation,
-        current_ctc: body.current_ctc,
-      })
+      body.candidate_track === "working_professional" || forcedWorkPro
         ? "working_professional"
         : "student_passout";
+
+    const eduVerified = candidateTrack === "student_passout" && isEducationalEmail(email);
+    const studentVerificationStatus = forcedWorkPro
+      ? "flagged_experienced"
+      : eduVerified
+        ? "verified"
+        : "unverified";
+    const studentVerifiedVia = eduVerified ? "edu_email" : "";
+    const trackLocked = forcedWorkPro ? 1 : 0;
 
     const hash = bcrypt.hashSync(password, 10);
     const linkedinUrl = (body.linkedin_url || "").trim();
@@ -250,9 +284,10 @@ export async function POST(request: Request) {
            user_id, headline, skills_json, target_roles_json, preferred_locations_json,
            experience_level, candidate_track, cgpa, active_backlogs, academic_projects_json,
            internship_summary, years_of_experience, current_company, current_designation,
-           current_ctc, notice_period, plan_tier
+           current_ctc, notice_period, plan_tier,
+           student_verification_status, student_verified_via, track_locked, track_locked_reason
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         userId,
         generatedHeadline,
@@ -270,7 +305,11 @@ export async function POST(request: Request) {
         currentDesignation,
         currentCtc,
         noticePeriod,
-        planTier
+        planTier,
+        studentVerificationStatus,
+        studentVerifiedVia,
+        trackLocked,
+        forcedReason
       );
       db.exec("COMMIT");
     } catch (txErr) {

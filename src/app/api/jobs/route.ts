@@ -7,6 +7,7 @@ import {
   scoreJobForStudent,
   syncOpenJobsFromApis,
 } from "@/lib/job-engine";
+import { classifyJobExperienceTier } from "@/lib/track-regulation";
 
 export const dynamic = "force-dynamic";
 
@@ -71,12 +72,19 @@ export async function GET(request: Request) {
     const match = profile
       ? scoreJobForStudent(jobObj, profile)
       : { score: 75, matchedSkills: jobObj.tags.slice(0, 3), reasons: [] };
+    const tierInfo = classifyJobExperienceTier(jobObj);
 
     return {
       ...jobObj,
       match_score: match.score,
       matched_skills: match.matchedSkills,
       match_reasons: match.reasons,
+      experience_tier: tierInfo.tier,
+      experience_tier_reason: tierInfo.reason,
+      student_eligible:
+        profile?.candidate_track === "student_passout"
+          ? tierInfo.tier === "entry_student"
+          : true,
     };
   });
 
